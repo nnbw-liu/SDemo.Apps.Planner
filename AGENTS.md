@@ -6,7 +6,17 @@
 
 事序（sdemo.planner）：项目 → 大迭代 → 小迭代 → 工作项（任务/Bug/调研/杂务）；日常习惯与定时提醒；待办与日程同库不同表；AI 草稿审阅后入库；ICS 导出与只读订阅。
 
-## 现状（2026-11-19）
+## 现状（2026-12-11）
+
+✅ **2026-12-11 v0.11 ADO 独立目录（构建 + 91 单测通过）**：
+- 分离：ADO 项目/工作项改存 `ado_project` / `ado_work_item` / `ado_state` / `ado_sync_event`，与本地 `project` / `todo` 无外键；本地项目、任务、Bug、迭代、日历不再受 ADO 状态影响。
+- 清理：启动时 `AdoService.CleanupLegacyMirror()` 软删旧 `azure-devops` 镜像项目及其下全部任务/迭代（含手写子任务），删 `ado.bind.` 设置；7 天内可回收站恢复。
+- 状态：直接使用云端 `System.State`；`FetchStatesAsync` 按项目 + 工作项类型缓存状态目录，详情按云端状态按钮改状态，不再映射本地六状态。
+- 自动获取：全局 `ado.autoFetch.enabled|intervalMinutes|timeoutSeconds`（默认关、15 分钟、8 秒）+ 项目级 `auto_fetch`；`AdoAutoSyncLoop` 30 秒 tick 串行拉取，失败保留缓存。
+- 详情：打开自动 `RefreshWorkItemAsync`，失败显示离线提示；原生字段全部落独立表。
+- 离线回写：`ChangeStateAsync` 先 GET 最新 rev 再 PATCH；超时/网络/409 入 `pending`，后台按 1/5/15 分钟重试 3 次，成功清队列，失败写 `ado_sync_event` 并由 Host 弹提醒卡。
+- 迁移 `AdoV11`：四张 ADO 表；`ado_work_item` 含 `sync_state / pending_state / sync_attempts / next_retry_at / sync_error / last_fetched_at`。
+- 验证记录：[docs/planner-v11.md](docs/planner-v11.md)。
 
 ✅ **2026-11-19 修复与增强（构建 + 127 个单元测试通过）**：附件上传、Markdown 渲染、未结束筛选。
 - 附件上传（2026-11-19）：`AttachmentPanel` 改用 Blazor `<InputFile>` 浏览器文件选择，不再调用 `IPlatformFiles.PickFile`；任务详情、完成弹窗、项目详情、迭代编辑、进展均可上传；新建任务在 `TaskEditor` 里暂存到 `%TEMP%\sdemo-planner\uploads`，`CreateTodos` 成功后再 `AddAttachment`，失败只 Toast，不回滚任务。此前所有入口传 `OwnerType="AttachmentOwnerTypes.Todo"` 未加 `@`，服务收到的是字面量，导致附件一直报「只能挂在任务…」；统一改为 `@AttachmentOwnerTypes.*`。
@@ -99,7 +109,7 @@
 - 组件（v4.3 前）曾于 2026-11-07 移除，2026-11-08 起以 DesktopAssembly Hub 组件（`/widgets/*`）恢复；当前为日历 + 任务。宿主拉起时直接显示主窗口，组件窗口由宿主另行拉起。
 - 验证记录：[docs/planner-v05.md](docs/planner-v05.md)、[docs/planner-v4.md](docs/planner-v4.md)、[docs/planner-v3.md](docs/planner-v3.md)、[docs/planner-v2.md](docs/planner-v2.md)、[docs/p2-verification.md](docs/p2-verification.md)；v1 设计：[docs/planner-design.md](docs/planner-design.md)。
 
-未做：`project_*` / `iteration_*` / `routine_*` / `holiday_*` / `attachment_*` / `progress_*` MCP 工具；`SetTodoStatus` / `PostponeTodo` / `CompleteIteration` 的 MCP 工具；日程拖拽/重复规则；托盘开机自启；ADO 批量上传 / 状态自动回推 / 取消关联 / 指派与迭代字段 / 评论与附件同步、`ado_*` MCP 工具；附件在线预览。
+未做：`project_*` / `iteration_*` / `routine_*` / `holiday_*` / `attachment_*` / `progress_*` MCP 工具；`SetTodoStatus` / `PostponeTodo` / `CompleteIteration` 的 MCP 工具；日程拖拽/重复规则；托盘开机自启；ADO 新建 / 标题描述编辑 / 指派与迭代字段回写 / 评论与附件同步、`ado_*` MCP 工具；附件在线预览。
 P5：outbox 合并、ICS 只读订阅。
 
 ## 目录
@@ -140,7 +150,8 @@ dotnet run --project src\SDemo.App.Planner.Host -- --headless --instance=dev --d
 
 | 改什么 | 读 |
 | --- | --- |
-| **v0.9 ADO 上传 / 关联 / 只同步状态** | [docs/planner-v09.md](docs/planner-v09.md) |
+| **v0.11 ADO 独立目录 / 动态状态 / 自动获取 / 离线回写** | [docs/planner-v11.md](docs/planner-v11.md) |
+| **v0.10 旧 ADO 混表方案（已被 v0.11 取代）** | [docs/planner-v10.md](docs/planner-v10.md) |
 | **任务阶段进展** | [docs/planner-v08.md](docs/planner-v08.md) |
 | **任务桌面组件** | [docs/planner-widget-tasks.md](docs/planner-widget-tasks.md) |
 | **v0.7 拉取 ADO 项目 / 附件** | [docs/planner-v07.md](docs/planner-v07.md) |
@@ -210,7 +221,7 @@ dotnet run --project src\SDemo.App.Planner.Host -- --headless --instance=dev --d
 - 安装目录是 `%APPDATA%\SDemo\DesktopAssembly\apps\sdemo.planner`（不是 `%LOCALAPPDATA%`），
   宿主只扫 APPDATA；`runtime` 与日志仍在 `%LOCALAPPDATA%`。
 - 组件登记在 `HubServer.BuildInfo()` 与 `WriteConnectionFile()` 两处 `widgets` 数组，新增组件必须同步，否则宿主发现不到；不要再加 `widget.json`。
-- `HubServer` 的 DI 要跟桌面壳对齐：`AdoClient` / `AdoImportService` / `IPlatformFiles` 漏注册时，组件里打开 `TaskDetailDialog`（含附件段）会直接报「无法注入服务」；Hub 侧必须注册 `NullPlatformFiles`，组件不弹桌面对话框。
+- `HubServer` 的 DI 要跟桌面壳对齐：`AdoClient` / `AdoService` / `IPlatformFiles` 漏注册时，`MainLayout` 或 ADO 页会直接报「无法注入服务」；Hub 侧必须注册 `NullPlatformFiles`，组件不弹桌面对话框。
 - 附件目录默认值在 `PlannerPaths.AttachmentsDirectory`，但实际根目录以 `app_setting` 的 `attachments.rootDir` 为准；测试里先 `SaveAttachmentSettings` 指到临时目录，否则会写到真实 `%APPDATA%`。
 - 附件上传走 Blazor `<InputFile>`（`AttachmentPanel`），`IPlatformFiles` 只负责打开 / 资源管理器定位；新建任务没有 id，先暂存到 `%TEMP%\sdemo-planner\uploads`，`CreateTodos` 拿到 id 后再 `AddAttachment`，别在新建前写 attachment 行。
 - 任务说明 / 完成说明 / 进展备注 / 项目说明一律用 `MarkdownView` / `MarkdownRenderer` 渲染；新增正文展示别直接 `@text`，否则 Markdown 会变纯文本。
@@ -221,8 +232,11 @@ dotnet run --project src\SDemo.App.Planner.Host -- --headless --instance=dev --d
 - 进展（v0.8）不走 `todo.revision`：列表/详情里的 `ProgressCount/ProgressPercent/LatestProgressTitle` 是 `MapTodos` 现算的，改进展不会让任务行编辑弹窗报 `CONFLICT`；要改任务本身仍按任务 `revision`。
 - 进展删软删后 7 天由 `PurgeExpiredProgress` 物理清理，进展附件随后被 `PurgeExpired` 的孤儿扫描删文件；删除任务时 `ApplyTodoWrites` 的 purge 分支级联清进展行，不要另写一套。
 - 新增附件 owner（如进展）必须同步三处：`AttachmentOwnerTypes.IsSupported`、`EnsureAttachmentOwner`、`AttachmentOwnerExists`，否则附件要么挂不上、要么删任务后文件永远不回收。
-- ADO 上传 / 关联只写 `external_*`（`MarkAdoPushed` → `UpdateTodoExternal`），不涨任务 `revision`、不写 `op_log`；本地内容不会被云端快照覆盖，别在这两条路径上调 `ApplyAdoWorkItem`。
-- 「仅同步状态」不能拿本地 `ExternalRev` 直接 PATCH：云端可能已改过，必须先 `FetchWorkItemAsync` 取最新 rev，再只 PATCH `System.State`（`UpdateWorkItemStatusAsync`），否则会盖掉云端标题/说明。
+- v0.11 起 ADO 不再写本地 `project` / `todo`：新数据只进 `ado_project` / `ado_work_item` / `ado_state` / `ado_sync_event`；本地页面不要重新出现 ADO 绑定、上传、关联、同步按钮。
+- 旧镜像清理只在启动时做一次：`SoftDeleteLegacyAdoMirror` 会软删旧 ADO 项目及其下所有任务/迭代（含手写子任务），并清 `ado.bind.`；不要在日常路径反复调用。
+- ADO 状态直接使用云端 `System.State`，不要过 `AdoMapper` 的六状态映射；状态按钮必须来自 `ado_state` 目录，PATCH 前先 GET 最新 rev。
+- 离线状态回写不能只 PATCH 本地缓存的 rev：`ChangeStateAsync` 每次先 `FetchWorkItemAsync` 拿最新 rev，409 也入队；后台 `PushDueStatesAsync` 按 1/5/15 分钟重试 3 次，失败写 `ado_sync_event`。
+- `ado_project.ado_project` 有唯一索引；移除后重加同一云端项目会复活原行（`FindAdoProjectByName(includeDeleted:true)`），不要直接 `InsertAdoProject`，否则唯一键冲突。
 
 ## 不要读
 

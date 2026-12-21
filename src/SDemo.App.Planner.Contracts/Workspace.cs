@@ -94,6 +94,15 @@ public sealed record ProjectDto
 
     public string? ExternalUrl { get; init; }
 
+    /// <summary>是否已绑定云端 ADO 项目；新建后尚未同步也可能为 true。</summary>
+    public bool AdoBound { get; init; }
+
+    /// <summary>该绑定是否参与后台自动获取。</summary>
+    public bool AdoAutoFetch { get; init; }
+
+    /// <summary>ADO 项目（已绑定，或已从 ADO 拉取过）。</summary>
+    public bool IsAdo => AdoBound || string.Equals(ExternalSource, PlannerConstants.AdoSource, StringComparison.OrdinalIgnoreCase);
+
     /// <summary>所属分组；一个项目可以同时属于多个分组。</summary>
     public IReadOnlyList<ProjectGroupDto> Groups { get; init; } = [];
 

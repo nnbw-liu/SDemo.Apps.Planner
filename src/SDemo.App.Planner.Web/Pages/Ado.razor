@@ -1,0 +1,458 @@
+@page "/ado"
+@inherits PlannerPageBase
+@inject AdoService AdoApi
+
+<PageTitle>ADO 工作项 · 事序</PageTitle>
+
+@if (!AdoApi.GetConnection().Enabled)
+{
+    <div class="empty-panel">
+        <div class="empty-emoji">☁️</div>
+        <h4>还没有启用 Azure DevOps</h4>
+        <p>ADO 与本地项目完全分开。先到设置里填集合地址和 PAT，再回来添加云端项目。</p>
+        <button class="btn btn-primary" @onclick="() => Ui.OpenSettings()">去设置</button>
+    </div>
+}
+else if (string.IsNullOrWhiteSpace(AdoApi.GetConnection().CollectionUrl))
+{
+    <div class="empty-panel">
+        <div class="empty-emoji">🔌</div>
+        <h4>先配置 Azure DevOps 连接</h4>
+        <p>填集合地址和 PAT 后才能添加云端项目。ADO 数据只进单独目录，不会碰本地项目与任务。</p>
+        <button class="btn btn-primary" @onclick="() => Ui.OpenSettings()">去设置</button>
+    </div>
+}
+else if (_projects.Count == 0)
+{
+    <div class="empty-panel">
+        <div class="empty-emoji">📡</div>
+        <h4>还没有 ADO 项目</h4>
+        <p>添加一个云端项目后，这里会按云端状态展示工作项；本地项目与任务不受影响。</p>
+        <button class="btn btn-primary" @onclick="() => _showAdd = true">
+            <Icon Name="plus" Size="15" /> 添加 ADO 项目
+        </button>
+    </div>
+}
+else
+{
+    <div class="filter-bar wrap">
+        <label class="search-box">
+            <Icon Name="search" Size="15" />
+            <input type="search" placeholder="搜索标题 / 编号…" @bind="_search" @bind:event="oninput"
+                   @onkeydown="OnSearchKeyDown" />
+        </label>
+
+        <button class="btn btn-ghost btn-sm push-right" @onclick="() => _showAdd = true">
+            <Icon Name="plus" Size="14" /> 添加项目
+        </button>
+    </div>
+
+    <div class="project-grid ado-project-grid">
+        @foreach (var project in _projects)
+        {
+            var current = project;
+            var selected = _selected?.Id == current.Id;
+            <article class="project-card ado-project-card @(selected ? "is-selected" : "")"
+                     @key="current.Id"
+                     @onclick="() => SelectProject(current)"
+                     title="查看这个 ADO 项目的工作项">
+                <div class="project-card-top">
+                    <span class="project-color lg" style="--dot:#4C8DFF"></span>
+                    <span class="ado-chip cloud-chip">ADO</span>
+                    <span class="status-pill @(current.AutoFetch ? "status-doing" : "status-open")">
+                        @(current.AutoFetch ? "自动获取" : "手动")
+                    </span>
+                    <button class="icon-btn" title="项目设置"
+                            @onclick:stopPropagation="true"
+                            @onclick="() => OpenProjectSettings(current)">
+                        <Icon Name="settings" Size="15" />
+                    </button>
+                </div>
+                <div class="project-card-body">
+                    <div class="project-card-title">
+                        <h3>@current.DisplayName</h3>
+                    </div>
+                    <p>@ProjectSubtitle(current)</p>
+                    <div class="project-card-stats">
+                        <span><strong>@current.WorkItemCount</strong> 工作项</span>
+                        @if (current.IterationPaths.Count > 0)
+                        {
+                            <span><strong>@current.IterationPaths.Count</strong> 个迭代范围</span>
+                        }
+                    </div>
+                    @if (!current.LastSyncOk && !string.IsNullOrWhiteSpace(current.LastSyncMessage))
+                    {
+                        <p class="ado-card-error">@current.LastSyncMessage</p>
+                    }
+                </div>
+                <footer class="project-card-foot">
+                    <span>@(current.LastSyncAt is { } synced ? $"同步于 {synced.ToLocalTime():MM-dd HH:mm}" : "尚未同步")</span>
+                    <span class="ado-card-open">
+                        @(selected ? "当前项目" : "查看工作项")
+                        <Icon Name="arrow-right" Size="13" />
+                    </span>
+                </footer>
+            </article>
+        }
+    </div>
+
+    @if (_selected is { } active)
+    {
+        <section class="ado-workbench">
+            <header class="ado-workbench-head">
+                <div class="ado-workbench-title">
+                    <span class="eyebrow">云端工作项</span>
+                    <h2>@active.DisplayName</h2>
+                    <span class="ado-workbench-meta">
+                        @active.WorkItemCount 条工作项 · 当前 @_items.Count 条
+                        @if (active.LastSyncAt is { } synced)
+                        {
+                            <span> · 上次同步 @synced.ToLocalTime().ToString("MM-dd HH:mm")</span>
+                        }
+                    </span>
+                    @if (!active.LastSyncOk && !string.IsNullOrWhiteSpace(active.LastSyncMessage))
+                    {
+                        <span class="ado-project-error">@active.LastSyncMessage</span>
+                    }
+                </div>
+                <div class="ado-workbench-actions">
+                    <div class="toggle-row compact">
+                        <span>自动获取</span>
+                        <label class="toggle">
+                            <input type="checkbox" checked="@active.AutoFetch"
+                                   @onchange="e => ToggleAutoFetch(active, e.Value is true)" />
+                            <span class="toggle-track"></span>
+                        </label>
+                    </div>
+                    <button class="btn btn-ghost btn-sm" @onclick="RefreshProject" disabled="@_busy">
+                        <Icon Name="repeat" Size="14" /> @(_busy ? "刷新中…" : "刷新")
+                    </button>
+                </div>
+            </header>
+
+            <div class="filter-bar wrap">
+                <SelectBox TValue="string"
+                           Compact="true"
+                           Value="_state ?? string.Empty"
+                           ValueChanged="OnStateChanged"
+                           Options="StateOptions"
+                           Placeholder="全部状态" />
+
+                <div class="filter-divider"></div>
+
+                <button class="chip @(_type is null ? "active" : "")" @onclick="() => SetType(null)">全部类型</button>
+                @foreach (var type in Types)
+                {
+                    var current = type;
+                    <button class="chip @(_type == current ? "active" : "")" @onclick="() => SetType(current)">
+                        <span class="kind-mark @KindClass(current)"></span>@KindLabel(current)
+                    </button>
+                }
+            </div>
+
+            @if (_items.Count == 0)
+            {
+                <div class="empty-panel compact">
+                    <div class="empty-emoji">🗂️</div>
+                    <h4>当前筛选下没有工作项</h4>
+                    <p>可以换一个状态、类型，或点「刷新」从云端重新获取。</p>
+                </div>
+            }
+            else
+            {
+                <div class="task-list">
+                    @foreach (var item in _items)
+                    {
+                        var current = item;
+                        <article class="task-row ado-task-row @RowClass(current)"
+                                 @key="current.Id"
+                                 @onclick="() => OpenItem(current)"
+                                 title="查看 ADO 工作项详情">
+                            <span class="task-state @StateClass(current.State)" title="云端状态：@current.State">
+                                <span class="task-state-dot"></span>
+                                <span class="task-state-text">@current.State</span>
+                            </span>
+
+                            <div class="task-main">
+                                <div class="task-title-line">
+                                    <span class="kind @KindClass(current.Type)">@KindLabel(current.Type)</span>
+                                    <span class="task-title">@current.Title</span>
+                                    @if (current.SyncState == "failed")
+                                    {
+                                        <span class="ado-sync-chip failed" title="@current.SyncError">同步失败</span>
+                                    }
+                                    else if (!string.IsNullOrWhiteSpace(current.PendingState))
+                                    {
+                                        <span class="ado-sync-chip" title="@current.SyncError">待同步 → @current.PendingState</span>
+                                    }
+                                </div>
+                                <div class="task-meta">
+                                    <span class="meta-item">#@current.ExternalId</span>
+                                    @if (!string.IsNullOrWhiteSpace(current.AssignedTo))
+                                    {
+                                        <span class="meta-item">@current.AssignedTo</span>
+                                    }
+                                    @if (!string.IsNullOrWhiteSpace(current.IterationPath))
+                                    {
+                                        <span class="meta-item" title="@current.IterationPath">@ShortIteration(current.IterationPath)</span>
+                                    }
+                                    @if (!string.IsNullOrWhiteSpace(current.Tags))
+                                    {
+                                        <span class="meta-item">@FormatTags(current.Tags)</span>
+                                    }
+                                    @if (current.ChangedAt is { } changed)
+                                    {
+                                        <span class="meta-item">
+                                            <Icon Name="clock" Size="13" /> @changed.ToLocalTime().ToString("MM-dd HH:mm")
+                                        </span>
+                                    }
+                                </div>
+                            </div>
+
+                            <div class="task-tail">
+                                @if (current.AdoPriority is { } priority)
+                                {
+                                    <span class="ado-priority" title="优先级">P@priority</span>
+                                }
+                                <Icon Name="chevron-right" Size="14" Class="row-chevron" />
+                            </div>
+                        </article>
+                    }
+                </div>
+            }
+        </section>
+    }
+}
+
+@if (_showAdd)
+{
+    <AdoProjectDialog OnClose="() => _showAdd = false" OnAdded="OnProjectAdded" />
+}
+
+@if (_showProjectSettings && _settingsProject is { } settingsProject)
+{
+    <AdoProjectSettingsDialog Project="settingsProject"
+                             OnClose="() => _showProjectSettings = false"
+                             OnChanged="OnProjectChangedAfterSettings" />
+}
+
+@if (_viewing is not null && _selected is not null)
+{
+    <AdoWorkItemDialog WorkItem="_viewing" Project="_selected"
+                       OnClose="CloseItem" OnChanged="OnItemChanged" />
+}
+
+@code {
+    private IReadOnlyList<AdoProjectDto> _projects = [];
+    private IReadOnlyList<AdoWorkItemDto> _allItems = [];
+    private IReadOnlyList<AdoWorkItemDto> _items = [];
+    private IReadOnlyList<AdoStateDto> _states = [];
+    private string? _projectId;
+    private string? _state;
+    private string? _type;
+    private string _search = string.Empty;
+    private bool _busy;
+    private bool _showAdd;
+    private bool _showProjectSettings;
+    private AdoProjectDto? _settingsProject;
+    private AdoWorkItemDto? _viewing;
+
+    private AdoProjectDto? _selected =>
+        _projects.FirstOrDefault(p => p.Id == _projectId) ?? _projects.FirstOrDefault();
+
+    private IReadOnlyList<string> Types =>
+        _allItems.Select(i => i.Type).Where(t => !string.IsNullOrWhiteSpace(t)).Distinct().OrderBy(t => t).ToList();
+
+    private IReadOnlyList<SelectOption<string>> StateOptions =>
+    [
+        new(string.Empty, "全部状态"),
+        .. _states.Select(s => new SelectOption<string>(s.Name, s.Name)),
+    ];
+
+    protected override void Reload()
+    {
+        _projects = AdoApi.ListProjects();
+        if (_projectId is null || _projects.All(p => p.Id != _projectId))
+        {
+            _projectId = _projects.FirstOrDefault()?.Id;
+        }
+
+        if (_selected is { } project)
+        {
+            _allItems = AdoApi.QueryWorkItems(new AdoWorkItemQuery
+            {
+                ProjectId = project.Id,
+                Limit = 500,
+            });
+
+            var search = string.IsNullOrWhiteSpace(_search) ? null : _search.Trim();
+            _items = _allItems
+                .Where(i => _state is null || string.Equals(i.State, _state, StringComparison.OrdinalIgnoreCase))
+                .Where(i => _type is null || string.Equals(i.Type, _type, StringComparison.OrdinalIgnoreCase))
+                .Where(i => search is null
+                    || i.Title.Contains(search, StringComparison.OrdinalIgnoreCase)
+                    || i.ExternalId.Contains(search, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+
+            _states = AdoApi.GetStates(project.Id, _type ?? _allItems.FirstOrDefault()?.Type ?? "Bug");
+        }
+        else
+        {
+            _allItems = [];
+            _items = [];
+            _states = [];
+        }
+    }
+
+    private void SelectProject(AdoProjectDto project)
+    {
+        if (_projectId == project.Id)
+        {
+            return;
+        }
+
+        _projectId = project.Id;
+        _state = null;
+        _type = null;
+        Reload();
+    }
+
+    private void OnStateChanged(string value)
+    {
+        _state = string.IsNullOrWhiteSpace(value) ? null : value;
+        Reload();
+    }
+
+    private void SetType(string? type)
+    {
+        _type = type;
+        _state = null;
+        Reload();
+    }
+
+    private void OnSearchKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key is "Enter" or "NumpadEnter")
+        {
+            Reload();
+        }
+    }
+
+    private async Task RefreshProject()
+    {
+        if (_selected is not { } project || _busy)
+        {
+            return;
+        }
+
+        _busy = true;
+        try
+        {
+            var result = await AdoApi.SyncProjectAsync(project.Id);
+            Ui.Toast(result.Message);
+            Reload();
+        }
+        catch (Exception ex)
+        {
+            Ui.Toast($"刷新失败：{ex.Message}");
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private void ToggleAutoFetch(AdoProjectDto project, bool enabled)
+    {
+        AdoApi.SetProjectAutoFetch(project.Id, enabled);
+        Ui.Toast(enabled ? "已打开自动获取" : "已关闭自动获取");
+        Reload();
+    }
+
+    private void OpenProjectSettings(AdoProjectDto project)
+    {
+        _settingsProject = project;
+        _showProjectSettings = true;
+    }
+
+    private void OnProjectChangedAfterSettings()
+    {
+        _showProjectSettings = false;
+        Reload();
+    }
+
+    private void OnProjectAdded(string projectId)
+    {
+        _showAdd = false;
+        _projectId = projectId;
+        _state = null;
+        _type = null;
+        Reload();
+        Ui.Toast("ADO 项目已添加");
+    }
+
+    private void OpenItem(AdoWorkItemDto item) => _viewing = item;
+
+    private void CloseItem() => _viewing = null;
+
+    private void OnItemChanged()
+    {
+        Reload();
+        if (_viewing is { } current)
+        {
+            _viewing = AdoApi.GetWorkItem(current.Id ?? string.Empty) ?? current;
+        }
+    }
+
+    private static string ProjectSubtitle(AdoProjectDto project) =>
+        string.Equals(project.AdoProject, project.DisplayName, StringComparison.OrdinalIgnoreCase)
+            ? "Azure DevOps 云端项目"
+            : project.AdoProject;
+
+    private static string ShortIteration(string path)
+    {
+        var parts = path.Split('\\', StringSplitOptions.RemoveEmptyEntries);
+        return parts.Length == 0 ? path : parts[^1];
+    }
+
+    private static string FormatTags(string tags)
+    {
+        var parts = tags.Split([';', ','], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        return string.Join(" ", parts.Take(3).Select(t => $"#{t}"));
+    }
+
+    private static string RowClass(AdoWorkItemDto item) => StateClass(item.State) switch
+    {
+        "state-closed" or "state-canceled" => "is-closed",
+        "state-done" or "state-verified" => "is-done",
+        _ => string.Empty,
+    };
+
+    private static string StateClass(string state) => state switch
+    {
+        "新建" or "New" or "To Do" or "Proposed" => "state-open",
+        "活动" or "Active" or "In Progress" or "Doing" or "Committed" => "state-doing",
+        "已解决" or "Resolved" => "state-done",
+        "已验证" or "Verified" => "state-verified",
+        "已关闭" or "Closed" or "Done" or "Completed" => "state-closed",
+        "已删除" or "Removed" or "Canceled" => "state-canceled",
+        _ => "state-open",
+    };
+
+    private static string KindLabel(string type) => type switch
+    {
+        "Bug" or "缺陷" => "Bug",
+        "任务" or "Task" => "任务",
+        "调研" or "Research" => "调研",
+        "杂务" or "Chore" => "杂务",
+        _ => type,
+    };
+
+    private static string KindClass(string type) => type switch
+    {
+        "Bug" or "缺陷" => "kind-bug",
+        "调研" or "Research" => "kind-research",
+        "杂务" or "Chore" => "kind-chore",
+        _ => "kind-task",
+    };
+}

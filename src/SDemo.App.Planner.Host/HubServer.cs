@@ -62,9 +62,9 @@ internal sealed class HubServer : IAsyncDisposable
         builder.Services.AddSingleton<IAppLifecycle, ServerAppLifecycle>();
         builder.Services.AddSingleton<HolidaySyncService>();
         builder.Services.AddSingleton<AdoClient>();
-        builder.Services.AddSingleton<AdoImportService>();
+        builder.Services.AddSingleton(sp => new AdoService(_service.Store, sp.GetRequiredService<AdoClient>()));
         builder.Services.AddSingleton<IPlatformFiles, NullPlatformFiles>();
-        builder.Services.AddSingleton(new HttpClient { Timeout = TimeSpan.FromSeconds(15) });
+        builder.Services.AddSingleton(new HttpClient { Timeout = TimeSpan.FromSeconds(60) });
 
         var app = builder.Build();
         _app = app;

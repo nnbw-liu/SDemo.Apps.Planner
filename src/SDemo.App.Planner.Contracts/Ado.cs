@@ -1,15 +1,14 @@
 namespace SDemo.App.Planner.Contracts;
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Azure DevOps（ADO Server）接入：只读镜像。
-// 外部系统是权威源，本地手工条目不受影响；重复同步按 externalId 幂等。
+// Azure DevOps（ADO Server）接入：ADO 与本地彻底分家。
+//
+// 本地项目 / 任务 / Bug 只走本地六状态；ADO 项目与工作项存在独立的
+// ado_project / ado_work_item 表里，状态直接使用云端工作项类型允许的状态名。
+// 两边不再有上传、关联、双向同步或字段级合并。
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// <summary>
-/// ADO 连接设置：只管「连不连得上」——集合地址 + PAT。
-/// 具体同步哪个云端项目、拉哪些人/迭代，属于项目级绑定（<see cref="AdoBindingDto"/>）。
-/// PAT 只进不出，对外只暴露 <see cref="HasPat"/>。
-/// </summary>
+/// <summary>ADO 连接设置：集合地址 + PAT；具体同步哪个项目在 ADO 页里添加。</summary>
 public sealed record AdoConnectionDto
 {
     public bool Enabled { get; init; }
@@ -32,45 +31,16 @@ public sealed record AdoConnectionInput
     public bool ClearPat { get; init; }
 }
 
-/// <summary>
-/// 一个本地项目对应哪个 ADO 项目，以及从它拉取时的范围。
-/// 绑定为空（<see cref="AdoProject"/> 为空）表示这个项目没有接 ADO。
-/// </summary>
-public sealed record AdoBindingDto
+/// <summary>全局 ADO 自动获取设置；具体项目还要单独打开。</summary>
+public sealed record AdoAutoFetchSettingsDto
 {
-    public string ProjectId { get; init; } = string.Empty;
+    public bool Enabled { get; init; }
 
-    /// <summary>ADO 项目名；空表示未绑定。</summary>
-    public string AdoProject { get; init; } = string.Empty;
+    /// <summary>间隔分钟数，默认 15；范围 5–120。</summary>
+    public int IntervalMinutes { get; init; } = 15;
 
-    /// <summary>只同步指派给这个人的工作项；空表示都同步，<c>@Me</c> 表示 PAT 对应的账号。</summary>
-    public string? AssignedTo { get; init; }
-
-    /// <summary>只同步这些迭代（分类节点完整路径）；空表示全部迭代。</summary>
-    public IReadOnlyList<string> IterationPaths { get; init; } = [];
-
-    /// <summary>跳过已关闭/已解决的历史工作项。</summary>
-    public bool SkipClosed { get; init; }
-
-    public DateTimeOffset? LastSyncAt { get; init; }
-
-    public string? LastSyncMessage { get; init; }
-
-    public bool LastSyncOk { get; init; }
-
-    public bool Bound => !string.IsNullOrWhiteSpace(AdoProject);
-}
-
-/// <summary>保存项目级的 ADO 绑定。</summary>
-public sealed record AdoBindingInput
-{
-    public string? AdoProject { get; init; }
-
-    public string? AssignedTo { get; init; }
-
-    public IReadOnlyList<string> IterationPaths { get; init; } = [];
-
-    public bool SkipClosed { get; init; }
+    /// <summary>单次网络操作超时秒数，默认 8；范围 3–60。</summary>
+    public int TimeoutSeconds { get; init; } = 8;
 }
 
 /// <summary>一次拉取的范围过滤。</summary>
@@ -85,7 +55,7 @@ public sealed record AdoFetchOptions
     public bool SkipClosed { get; init; }
 }
 
-/// <summary>可选的一个迭代（供设置页勾选同步范围）。</summary>
+/// <summary>可选的一个迭代（供添加 ADO 项目时勾选同步范围）。</summary>
 public sealed record AdoIterationRefDto
 {
     public required string ExternalId { get; init; }
@@ -130,7 +100,7 @@ public sealed record AdoAssigneesResultDto
     public string Message { get; init; } = string.Empty;
 
     public IReadOnlyList<AdoAssigneeDto> Assignees { get; init; } = [];
-    }
+}
 
 /// <summary>测试连接的结果。</summary>
 public sealed record AdoConnectionTestDto
@@ -188,6 +158,9 @@ public sealed class AdoIterationDto
 /// <summary>ADO 工作项。描述已从 HTML 转成纯文本。</summary>
 public sealed class AdoWorkItemDto
 {
+    /// <summary>本地行 id；云端拉取时为 null，落库后由服务填充。</summary>
+    public string? Id { get; init; }
+
     public required string ExternalId { get; init; }
 
     public int Rev { get; init; }
@@ -198,9 +171,12 @@ public sealed class AdoWorkItemDto
 
     public required string Type { get; init; }
 
+    /// <summary>云端原生状态名，例如「活动」「已解决」「Closed」。</summary>
     public required string State { get; init; }
 
-    /// <summary>所属云端项目名；单条读取时用于校验项目绑定是否对得上。</summary>
+    public string? Reason { get; init; }
+
+    /// <summary>所属云端项目名。</summary>
     public string? ProjectName { get; init; }
 
     public int? AdoPriority { get; init; }
@@ -216,6 +192,18 @@ public sealed class AdoWorkItemDto
     public DateTimeOffset? ChangedAt { get; init; }
 
     public required string Url { get; init; }
+
+    /// <summary>pending / failed；空表示状态已与云端一致。</summary>
+    public string? SyncState { get; init; }
+
+    /// <summary>等待回写的云端状态名。</summary>
+    public string? PendingState { get; init; }
+
+    public string? SyncError { get; init; }
+
+    public int SyncAttempts { get; init; }
+
+    public DateTimeOffset? LastFetchedAt { get; init; }
 }
 
 /// <summary>ADO 项目快照，由客户端拉取、由服务落库。</summary>
@@ -234,59 +222,150 @@ public sealed class AdoProjectSnapshot
     public IReadOnlyList<AdoWorkItemDto> WorkItems { get; init; } = [];
 }
 
-/// <summary>「拉取 ADO 项目」的输入：不要求本地已有项目，直接按范围建一个。</summary>
-public sealed record AdoPullProjectInput
+/// <summary>ADO 项目（独立表：一个云端项目一条）。</summary>
+public sealed record AdoProjectDto
 {
-    /// <summary>云端项目名（<c>_apis/projects</c> 里的 name）。</summary>
-    public string AdoProject { get; init; } = string.Empty;
+    public required string Id { get; init; }
 
-    /// <summary>空 = 全部人，<c>@Me</c> = PAT 账号，或具体显示名。</summary>
+    /// <summary>云端项目名（<c>_apis/projects</c> 里的 name）。</summary>
+    public required string AdoProject { get; init; }
+
+    public required string DisplayName { get; init; }
+
     public string? AssignedTo { get; init; }
 
-    /// <summary>勾选的迭代路径；空 = 全部迭代（自动带子节点与祖先）。</summary>
     public IReadOnlyList<string> IterationPaths { get; init; } = [];
 
     public bool SkipClosed { get; init; }
+
+    /// <summary>是否参与后台自动获取（全局开关打开时生效）。</summary>
+    public bool AutoFetch { get; init; }
+
+    public DateTimeOffset? LastSyncAt { get; init; }
+
+    public bool LastSyncOk { get; init; }
+
+    public string? LastSyncMessage { get; init; }
+
+    public int WorkItemCount { get; init; }
+
+    public int StateCount { get; init; }
+
+    public DateTimeOffset CreatedAt { get; init; }
 }
 
-/// <summary>一次同步的统计。部分条目失败不会中断整体，失败原因进 warnings。</summary>
-public sealed record AdoSyncResultDto
+/// <summary>添加 ADO 项目：选云端项目并给一个初始同步范围。</summary>
+public sealed record AdoProjectInput
 {
-    public bool Ok { get; set; }
+    public string AdoProject { get; init; } = string.Empty;
 
-    public string Message { get; set; } = string.Empty;
+    public string? DisplayName { get; init; }
 
-    public string? ProjectId { get; set; }
+    public string? AssignedTo { get; init; }
 
-    /// <summary>本地项目第一次补上 ADO 标识（外链/徽标随之出现）。</summary>
-    public bool ProjectLinked { get; set; }
+    public IReadOnlyList<string> IterationPaths { get; init; } = [];
 
-    /// <summary>本次拉取新建了本地项目（而不是绑定已有项目）。</summary>
-    public bool ProjectCreated { get; set; }
+    public bool SkipClosed { get; init; }
 
-    public int IterationsCreated { get; set; }
-
-    public int IterationsUpdated { get; set; }
-
-    public int TodosCreated { get; set; }
-
-    public int TodosUpdated { get; set; }
-
-    public int TodosSkipped { get; set; }
-
-    public DateTimeOffset SyncedAt { get; set; }
-
-    public IReadOnlyList<string> Warnings { get; set; } = [];
+    public bool AutoFetch { get; init; }
 }
 
-/// <summary>单条工作项的同步结果：推送（事序 → ADO）或拉取（ADO → 事序）。</summary>
-public sealed record AdoWorkItemSyncResultDto
+/// <summary>一次 ADO 项目同步的统计。</summary>
+public sealed record AdoProjectSyncResultDto
 {
     public bool Ok { get; init; }
 
     public string Message { get; init; } = string.Empty;
 
-    public string? TodoId { get; init; }
+    public string? ProjectId { get; init; }
+
+    public int WorkItemsCreated { get; init; }
+
+    public int WorkItemsUpdated { get; init; }
+
+    public int WorkItemsUnchanged { get; init; }
+
+    public int StatesUpdated { get; init; }
+
+    public DateTimeOffset SyncedAt { get; init; }
+
+    public IReadOnlyList<string> Warnings { get; init; } = [];
+}
+
+/// <summary>云端允许的一个工作项状态。</summary>
+public sealed record AdoStateDto
+{
+    public required string Name { get; init; }
+
+    /// <summary>Proposed / InProgress / Resolved / Completed / Removed。</summary>
+    public string? Category { get; init; }
+
+    public string? Color { get; init; }
+
+    public int Sort { get; init; }
+}
+
+/// <summary>读取某工作项类型允许状态的结果。</summary>
+public sealed record AdoStateResultDto
+{
+    public bool Ok { get; init; }
+
+    public string Message { get; init; } = string.Empty;
+
+    public IReadOnlyList<AdoStateDto> States { get; init; } = [];
+}
+
+/// <summary>工作项详情刷新 / 状态变更的结果。</summary>
+public sealed record AdoWorkItemStateResultDto
+{
+    public bool Ok { get; init; }
+
+    /// <summary>断网时已写入后台队列，联网后自动重试。</summary>
+    public bool Queued { get; init; }
+
+    public string Message { get; init; } = string.Empty;
+
+    public AdoWorkItemDto? WorkItem { get; init; }
+}
+
+/// <summary>ADO 工作项查询。</summary>
+public sealed record AdoWorkItemQuery
+{
+    public string? ProjectId { get; init; }
+
+    public string? State { get; init; }
+
+    public string? Type { get; init; }
+
+    public string? Search { get; init; }
+
+    public int Limit { get; init; } = 200;
+}
+
+/// <summary>后台同步失败提醒；由 Host 轮询后弹提醒卡。</summary>
+public sealed record AdoSyncNoticeDto
+{
+    public string? Id { get; init; }
+
+    public required string Title { get; init; }
+
+    public required string Message { get; init; }
+
+    public string? WorkItemId { get; init; }
+
+    public string? ProjectId { get; init; }
+
+    public DateTimeOffset CreatedAt { get; init; }
+}
+
+// ── 兼容旧 AdoClient 的返回类型（上传/推送方法保留但不再有 UI 入口） ──────────
+
+/// <summary>单条工作项的推送结果。</summary>
+public sealed record AdoWorkItemSyncResultDto
+{
+    public bool Ok { get; init; }
+
+    public string Message { get; init; } = string.Empty;
 
     public string? ExternalId { get; init; }
 
@@ -294,6 +373,5 @@ public sealed record AdoWorkItemSyncResultDto
 
     public string? ExternalUrl { get; init; }
 
-    /// <summary>这次真正写到 ADO 的字段（标题 / 说明 / 状态 / 优先级）。</summary>
     public IReadOnlyList<string> ChangedFields { get; init; } = [];
 }

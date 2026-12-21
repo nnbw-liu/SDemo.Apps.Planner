@@ -79,6 +79,39 @@ public sealed record TodoDto
     /// <summary>上次同步时 ADO 工作项的 rev，推送前用它做并发校验。</summary>
     public int? ExternalRev { get; init; }
 
+    /// <summary>ADO 原生状态名（新建 / 活动 / 已解决 / 已验证 / 已关闭 / 已删除）。</summary>
+    public string? AdoState { get; init; }
+
+    /// <summary>ADO 指派给（显示名）。</summary>
+    public string? AdoAssignedTo { get; init; }
+
+    /// <summary>ADO 迭代路径（System.IterationPath 口径）。</summary>
+    public string? AdoIterationPath { get; init; }
+
+    /// <summary>ADO 优先级（1 最高、4 最低），与本地 Priority 反向。</summary>
+    public int? AdoPriority { get; init; }
+
+    /// <summary>ADO 侧最后修改时间。</summary>
+    public DateTimeOffset? AdoChangedAt { get; init; }
+
+    /// <summary>状态回写队列：pending（等待联网）/ failed（重试用尽或永久失败）/ 空。</summary>
+    public string? AdoSyncState { get; init; }
+
+    public string? AdoSyncError { get; init; }
+
+    /// <summary>排队中的目标本地状态（open/doing/done/...）。</summary>
+    public string? AdoPendingStatus { get; init; }
+
+    public int AdoSyncAttempts { get; init; }
+
+    public DateTimeOffset? AdoNextRetryAt { get; init; }
+
+    /// <summary>最后一次成功从云端拉取的时间。</summary>
+    public DateTimeOffset? AdoLastSyncedAt { get; init; }
+
+    /// <summary>是否来自 Azure DevOps；本地任务为 false。</summary>
+    public bool IsAdo => string.Equals(ExternalSource, PlannerConstants.AdoSource, StringComparison.OrdinalIgnoreCase);
+
     public IReadOnlyList<string> Tags { get; init; } = [];
 
     /// <summary>跨应用引用字符串，例如 <c>sdemo.kb/doc/doc_01H@v3#b2</c>。</summary>

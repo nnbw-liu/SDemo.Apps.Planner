@@ -1,7 +1,6 @@
 @page "/projects/{Id}"
 @inherits PlannerPageBase
 @inject NavigationManager Nav
-@inject AdoImportService Ado
 
 <PageTitle>@(_project?.Name ?? "项目") · 事序</PageTitle>
 
@@ -28,7 +27,6 @@ else
                     <div class="eyebrow">@StatusLabel(_project.Status) · @ProjectWindow(_project)</div>
                     <div class="project-hero-name">
                         <h1>@_project.Name</h1>
-                        <AdoBadge Source="@_project.ExternalSource" ExternalId="@_project.ExternalId" />
                     </div>
                 </div>
             </div>
@@ -57,24 +55,6 @@ else
                 <button class="icon-btn hero-icon" title="编辑项目" aria-label="编辑项目" @onclick="() => Ui.OpenProject(_project)">
                     <Icon Name="edit" Size="15" />
                 </button>
-                @if (_adoEnabled)
-                {
-                    <button class="icon-btn hero-icon" title="@(_adoBinding.Bound ? $"云端项目 · {_adoBinding.AdoProject}" : "绑定云端项目")" aria-label="@(_adoBinding.Bound ? "云端项目绑定" : "绑定云端项目")" @onclick="() => _showAdo = true">
-                        <Icon Name="link" Size="15" />
-                    </button>
-                    @if (_adoBinding.Bound)
-                    {
-                        <button class="icon-btn hero-icon" title="@(_adoBusy ? "同步中…" : "从 ADO 同步")" aria-label="从 ADO 同步" @onclick="SyncAdo" disabled="@_adoBusy">
-                            <Icon Name="repeat" Size="15" />
-                        </button>
-                    }
-                    @if (!string.IsNullOrWhiteSpace(_project.ExternalUrl))
-                    {
-                        <a class="icon-btn hero-icon" title="在 ADO 打开" aria-label="在 ADO 打开" href="@_project.ExternalUrl" target="_blank" rel="noreferrer">
-                            <Icon Name="external" Size="15" />
-                        </a>
-                    }
-                }
                 <button class="icon-btn hero-icon danger" title="删除项目" aria-label="删除项目" @onclick="OpenDeleteProject">
                     <Icon Name="trash" Size="15" />
                 </button>
@@ -272,11 +252,6 @@ else
         }
     </section>
 
-    @if (_showAdo && _project is not null)
-    {
-        <AdoBindingDialog Project="_project" OnClose="CloseAdo" />
-    }
-
     @if (_deleteProject && _project is { } deleting)
     {
         <Modal Title="删除项目" Eyebrow="@deleting.Name" SizeClass="modal-sm" OnClose="CloseDeleteProject">
@@ -341,10 +316,6 @@ else
     private bool _deleteProjectTasks;
     private IterationDto? _deleteIterationTarget;
     private bool _deleteIterationTasks;
-    private bool _adoBusy;
-    private bool _adoEnabled;
-    private bool _showAdo;
-    private AdoBindingDto _adoBinding = new();
     private readonly HashSet<string> _collapsed = [];
 
     private IReadOnlyList<IterationDto> BigIterations =>
@@ -381,39 +352,6 @@ else
         _tasks = _project is null
             ? []
             : Service.ListTodos(new TodoQuery { Status = "all", ProjectId = _project.Id, Limit = 500 });
-
-        _adoEnabled = Ado.GetConnection().Enabled;
-        _adoBinding = _project is null ? new AdoBindingDto() : Ado.GetBinding(_project.Id);
-    }
-
-    private void CloseAdo()
-    {
-        _showAdo = false;
-        Reload();
-    }
-
-    private async Task SyncAdo()
-    {
-        if (_project is null)
-        {
-            return;
-        }
-
-        _adoBusy = true;
-        try
-        {
-            var result = await Ado.SyncProjectAsync(_project.Id);
-            Ui.Toast(result.Message);
-            Reload();
-        }
-        catch (Exception ex)
-        {
-            Ui.Toast($"同步失败：{ex.Message}");
-        }
-        finally
-        {
-            _adoBusy = false;
-        }
     }
 
     private IReadOnlyList<TodoDto> DirectTasks(string iterationId) =>

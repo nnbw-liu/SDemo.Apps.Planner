@@ -2860,6 +2860,220 @@ p { margin: 0; }
 
 .settings-warnings li + li { margin-top: 3px; }
 
+/* ── ADO 项目卡片 / 工作台 ─────────────────────────────────────────────── */
+
+.ado-project-grid { margin-top: 2px; }
+
+.ado-project-card { cursor: pointer; }
+.ado-project-card .project-card-body p { margin-bottom: 9px; }
+.ado-project-card.is-selected {
+    border-color: color-mix(in srgb, var(--accent) 52%, transparent);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+.ado-project-card.is-selected .project-card-title h3 { color: var(--accent); }
+.ado-project-card .project-card-stats { flex-wrap: wrap; }
+
+.ado-card-error {
+    margin: 4px 0 0;
+    color: var(--red);
+    font-size: 10px;
+    line-height: 1.5;
+}
+
+.ado-project-error {
+    color: var(--red);
+    font-size: 10px;
+    line-height: 1.5;
+}
+
+.ado-card-open {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--muted);
+    font-size: 10px;
+}
+
+.ado-project-card.is-selected .ado-card-open { color: var(--accent); }
+
+.ado-workbench {
+    margin-top: 18px;
+    padding: 16px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: linear-gradient(165deg, rgba(var(--wash-rgb), 0.022), transparent 60%), var(--panel);
+}
+
+.ado-workbench-head {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 18px;
+    margin-bottom: 12px;
+}
+
+.ado-workbench-title {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.ado-workbench-title h2 {
+    margin: 1px 0 0;
+    font-size: 18px;
+    letter-spacing: -0.02em;
+}
+
+.ado-workbench-meta {
+    color: var(--muted);
+    font-size: 10.5px;
+    line-height: 1.5;
+}
+
+.ado-workbench-actions {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 12px;
+}
+
+.ado-task-row .task-state {
+    max-width: 118px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+@media (max-width: 760px) {
+    .ado-workbench-head {
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .ado-workbench-actions {
+        justify-content: space-between;
+    }
+}
+
+.ado-workbench .filter-bar { margin: 0 0 4px; }
+
+.ado-priority {
+    display: inline-flex;
+    align-items: center;
+    height: 19px;
+    padding: 0 6px;
+    border: 1px solid color-mix(in srgb, var(--amber) 38%, transparent);
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--amber) 11%, transparent);
+    color: var(--amber);
+    font-size: 9.5px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+/* ── ADO 详情 ─────────────────────────────────────────────────────────── */
+
+.ado-detail-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 7px;
+    margin: 1px 0 13px;
+}
+
+.ado-detail-type {
+    color: var(--muted);
+    font-size: 11px;
+}
+
+.ado-offline-note {
+    margin: 0 0 11px;
+    padding: 7px 10px;
+    border: 1px solid color-mix(in srgb, var(--amber) 38%, transparent);
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--amber) 9%, transparent);
+    color: var(--amber);
+    font-size: 10.5px;
+    line-height: 1.55;
+}
+
+.ado-state-section {
+    margin-top: 14px;
+    padding-top: 13px;
+    border-top: 1px solid var(--line);
+}
+
+.ado-state-options {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 8px;
+}
+
+.ado-state-btn {
+    height: 26px;
+    padding: 0 10px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: rgba(var(--wash-rgb), 0.03);
+    color: var(--muted);
+    font-size: 11px;
+    cursor: pointer;
+    transition: color 0.13s ease, border-color 0.13s ease, background 0.13s ease;
+}
+
+.ado-state-btn:hover {
+    border-color: var(--line-strong);
+    color: var(--text);
+}
+
+.ado-state-btn.active {
+    border-color: color-mix(in srgb, var(--state-color, var(--accent)) 55%, transparent);
+    background: color-mix(in srgb, var(--state-color, var(--accent)) 13%, transparent);
+    color: var(--state-color, var(--accent));
+}
+
+/* ── ADO 项目对话框 ───────────────────────────────────────────────────── */
+
+.ado-iteration-picker {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    max-height: 220px;
+    padding: 8px;
+    overflow: auto;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: rgba(var(--wash-rgb), 0.02);
+}
+
+.ado-iteration-tools {
+    display: flex;
+    gap: 6px;
+    margin-bottom: 4px;
+}
+
+.ado-iteration-item {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 5px 6px;
+    border-radius: 7px;
+    color: var(--text-soft);
+    font-size: 11.5px;
+    cursor: pointer;
+}
+
+.ado-iteration-item:hover { background: rgba(var(--wash-rgb), 0.045); }
+.ado-iteration-item input { accent-color: var(--accent); }
+
+.ado-iteration-item small {
+    margin-left: auto;
+    color: var(--faint);
+    font-size: 9.5px;
+    white-space: nowrap;
+}
+
 .ado-chip {
     display: inline-flex;
     align-items: center;
@@ -2883,6 +3097,130 @@ a.ado-chip:hover {
 
 /* Azure DevOps 徽标：只有 ADO 同步来的条目出徽标，统一标成 ADO。 */
 .cloud-chip { flex: 0 0 auto; }
+
+.cloud-dot {
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent);
+}
+
+.ado-sync-chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 7px;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--amber) 45%, transparent);
+    background: color-mix(in srgb, var(--amber) 14%, transparent);
+    color: var(--amber);
+    font-size: 10px;
+    font-weight: 500;
+    white-space: nowrap;
+}
+
+.ado-sync-chip.failed {
+    border-color: color-mix(in srgb, var(--red) 45%, transparent);
+    background: color-mix(in srgb, var(--red) 14%, transparent);
+    color: var(--red);
+}
+
+/* ADO 冲突：本地 / 云端并排，像 diff 一样先看再选。 */
+.ado-conflict {
+    margin: 12px 0;
+    padding: 12px;
+    border: 1px solid color-mix(in srgb, var(--amber) 45%, transparent);
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--amber) 9%, transparent);
+}
+
+.ado-conflict-head {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 12px;
+    align-items: baseline;
+}
+
+.ado-conflict-note {
+    color: var(--text-muted);
+    font-size: 10.5px;
+}
+
+.ado-conflict-row {
+    display: grid;
+    gap: 6px;
+    margin-top: 10px;
+}
+
+.ado-conflict-label {
+    font-size: 11px;
+    font-weight: 600;
+}
+
+.ado-diff {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+}
+
+.ado-diff-side {
+    display: grid;
+    gap: 3px;
+    padding: 8px 9px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--surface-1);
+    color: var(--text);
+    text-align: left;
+    cursor: pointer;
+}
+
+.ado-diff-side.selected.local {
+    border-color: color-mix(in srgb, var(--green) 55%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--green) 35%, transparent);
+}
+
+.ado-diff-side.selected.cloud {
+    border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent);
+}
+
+.ado-diff-tag {
+    color: var(--text-muted);
+    font-size: 10px;
+}
+
+.ado-diff-side.selected.local .ado-diff-tag { color: var(--green); }
+.ado-diff-side.selected.cloud .ado-diff-tag { color: var(--accent); }
+
+.ado-diff-value {
+    font-size: 11.5px;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.ado-conflict-base {
+    color: var(--text-muted);
+    font-size: 10px;
+}
+
+.ado-conflict-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 12px;
+}
+
+.ado-edit-note {
+    padding: 8px 10px;
+    border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--accent) 8%, transparent);
+    color: var(--text-muted);
+    font-size: 11px;
+    line-height: 1.5;
+}
 
 .done-on-chip {
     display: inline-flex;

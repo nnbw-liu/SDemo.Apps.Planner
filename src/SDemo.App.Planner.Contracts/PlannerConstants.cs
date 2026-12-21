@@ -7,7 +7,10 @@ namespace SDemo.App.Planner.Contracts;
 public static class PlannerConstants
 {
     public const string AppId = "sdemo.planner";
-    public const string AppVersion = "0.9.0";
+    public const string AppVersion = "0.11.0";
+
+    /// <summary>外部来源标识；目前只有 Azure DevOps。</summary>
+    public const string AdoSource = "azure-devops";
 
     /// <summary>宿主 API 版本（docs/contracts/host-protocol.md，主版本相同 + 次版本 ≤ 宿主）。</summary>
     public const string HostApiVersion = "1.0";

@@ -68,6 +68,9 @@ public sealed record TodoQuery
 
     public string? Tag { get; init; }
 
+    /// <summary>来源筛选：全部 / 本地 / ADO。</summary>
+    public TodoSourceFilter SourceFilter { get; init; } = TodoSourceFilter.All;
+
     public string? Q { get; init; }
 
     /// <summary>排序方式；UI 默认按优先级，API 默认按截止时间。</summary>

@@ -1,6 +1,5 @@
 @page "/projects"
 @inherits PlannerPageBase
-@inject AdoImportService Ado
 
 <PageTitle>项目 · 事序</PageTitle>
 
@@ -29,13 +28,7 @@
             <span class="chip-count">@current.ProjectCount</span>
         </button>
     }
-    @if (_adoEnabled)
-    {
-        <button class="btn btn-ghost btn-sm push-right" @onclick="Ui.OpenAdoPull">
-            <Icon Name="download" Size="14" /> 拉取 ADO 项目
-        </button>
-    }
-    <button class="btn btn-ghost btn-sm @(_adoEnabled ? "" : "push-right")" @onclick="Ui.OpenProjectGroups">
+    <button class="btn btn-ghost btn-sm push-right" @onclick="Ui.OpenProjectGroups">
         <Icon Name="layers" Size="14" /> 管理分组
     </button>
 </div>
@@ -64,7 +57,6 @@ else
                 <a class="project-card-body" href="/projects/@project.Id">
                     <div class="project-card-title">
                         <h3>@project.Name</h3>
-                        <AdoBadge Source="@project.ExternalSource" ExternalId="@project.ExternalId" />
                     </div>
                     <p>@(string.IsNullOrWhiteSpace(project.Description) ? "还没有项目说明。" : project.Description)</p>
                     @if (project.Groups.Count > 0)
@@ -105,7 +97,6 @@ else
     private string _groupId = "all";
     private IReadOnlyList<ProjectDto> _projects = [];
     private IReadOnlyList<ProjectGroupDto> _groups = [];
-    private bool _adoEnabled;
 
     private static readonly (string Key, string Label)[] Filters =
     [
@@ -141,7 +132,6 @@ else
     {
         _projects = Service.ListProjects();
         _groups = Service.ListProjectGroups();
-        _adoEnabled = Ado.GetConnection().Enabled;
         if (_groupId != "all" && _groups.All(g => g.Id != _groupId))
         {
             _groupId = "all";

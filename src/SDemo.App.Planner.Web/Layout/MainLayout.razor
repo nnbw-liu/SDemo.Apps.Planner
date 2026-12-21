@@ -25,6 +25,12 @@
             <NavLink class="nav-item" href="/calendar">
                 <Icon Name="calendar" /> <span>日历</span>
             </NavLink>
+            @if (ShowAdoNav)
+            {
+                <NavLink class="nav-item" href="/ado">
+                    <Icon Name="cloud" /> <span>ADO 工作项</span>
+                </NavLink>
+            }
         </nav>
 
         <div class="nav-group-label">日常</div>
@@ -142,10 +148,6 @@
 {
     <ProjectGroupManager />
 }
-@if (Ui.AdoPullOpen)
-{
-    <AdoPullDialog />
-}
 @if (Ui.IterationEditorOpen)
 {
     <IterationEditor />
@@ -178,8 +180,12 @@
     [Inject]
     private ThemeService Theme { get; set; } = default!;
 
+    [Inject]
+    private AdoService Ado { get; set; } = default!;
+
     private string _search = string.Empty;
     private bool _confirmExit;
+    private bool _showAdo;
 
     private void RequestExit()
     {
@@ -229,6 +235,11 @@
     private bool IsProjectsPage =>
         Nav.ToBaseRelativePath(Nav.Uri).Split('?')[0].TrimEnd('/') == "projects";
 
+    private bool IsAdoPage =>
+        Nav.ToBaseRelativePath(Nav.Uri).Split('?')[0].TrimEnd('/') == "ado";
+
+    private bool ShowAdoNav => _showAdo;
+
     private string TodayLabel => DateTime.Now.ToString("yyyy年M月d日 · dddd", CultureInfo.GetCultureInfo("zh-CN"));
 
     private string PageTitle => (Nav.ToBaseRelativePath(Nav.Uri).Split('?')[0]) switch
@@ -237,6 +248,7 @@
         var path when path.StartsWith("projects", StringComparison.Ordinal) => "项目",
         "tasks" => "全部任务",
         "calendar" => "日历",
+        "ado" => "ADO 工作项",
         "routines" => "日常提醒",
         "drafts" => "草稿箱",
         "trash" => "回收站",
@@ -250,6 +262,7 @@
         "projects" => "一个项目一条线，大迭代往下拆，任务才有落点。",
         "tasks" => "任务、Bug、调研、杂事都在这里。按项目或迭代收拢。",
         "calendar" => "任务有截止点，日程有起止，假期和周末也标出来。",
+        "ado" => "云端项目与工作项独立管理，状态直接用 ADO 的标准。",
         "routines" => "喝水、吃药、起身走动。设好时间，剩下的交给提醒。",
         "drafts" => "AI 和会议里捞出来的草稿，确认后才正式入库。",
         "trash" => "删掉的东西在这里放 7 天，随时可以捡回来。",
@@ -282,7 +295,11 @@
         }
     }
 
-    protected override void OnInitialized() => Ui.Changed += OnUiChanged;
+    protected override void OnInitialized()
+    {
+        Ui.Changed += OnUiChanged;
+        _showAdo = Ado.GetConnection().Enabled;
+    }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
@@ -292,7 +309,11 @@
         }
     }
 
-    private void OnUiChanged() => _ = InvokeAsync(StateHasChanged);
+    private void OnUiChanged()
+    {
+        _showAdo = Ado.GetConnection().Enabled;
+        _ = InvokeAsync(StateHasChanged);
+    }
 
     public void Dispose() => Ui.Changed -= OnUiChanged;
 

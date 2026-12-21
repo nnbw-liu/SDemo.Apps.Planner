@@ -201,6 +201,15 @@ public sealed partial class PlannerStore
             query = query.Where(t => tagged.Contains(t.Id));
         }
 
+        if (filter.Source == "local")
+        {
+            query = query.Where(t => t.ExternalSource == null);
+        }
+        else if (filter.Source == "ado")
+        {
+            query = query.Where(t => t.ExternalSource != null);
+        }
+
         if (filter.Keyword is { Length: > 0 } keyword)
         {
             var needle = keyword.ToLowerInvariant();

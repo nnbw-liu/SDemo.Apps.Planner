@@ -53,6 +53,16 @@ public sealed class PlannerDbContext(DbContextOptions<PlannerDbContext> options)
 
     public DbSet<TodoProgressRow> TodoProgress => Set<TodoProgressRow>();
 
+    public DbSet<AdoSyncLogRow> AdoSyncLogs => Set<AdoSyncLogRow>();
+
+    public DbSet<AdoProjectRow> AdoProjects => Set<AdoProjectRow>();
+
+    public DbSet<AdoWorkItemRow> AdoWorkItems => Set<AdoWorkItemRow>();
+
+    public DbSet<AdoStateRow> AdoStates => Set<AdoStateRow>();
+
+    public DbSet<AdoSyncEventRow> AdoSyncEvents => Set<AdoSyncEventRow>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.Entity<TodoRow>(entity =>
@@ -82,6 +92,18 @@ public sealed class PlannerDbContext(DbContextOptions<PlannerDbContext> options)
             entity.Property(x => x.ExternalId).HasColumnName("external_id").HasMaxLength(64);
             entity.Property(x => x.ExternalRev).HasColumnName("external_rev");
             entity.Property(x => x.ExternalUrl).HasColumnName("external_url").HasMaxLength(1024);
+            entity.Property(x => x.ExternalState).HasColumnName("external_state").HasMaxLength(32);
+            entity.Property(x => x.ExternalAssignedTo).HasColumnName("external_assigned_to").HasMaxLength(200);
+            entity.Property(x => x.ExternalIterationPath).HasColumnName("external_iteration_path").HasMaxLength(512);
+            entity.Property(x => x.ExternalPriority).HasColumnName("external_priority");
+            entity.Property(x => x.ExternalChangedAt).HasColumnName("external_changed_at").HasConversion(UtcConverter);
+            entity.Property(x => x.ExternalSnapshot).HasColumnName("external_snapshot");
+            entity.Property(x => x.AdoSyncState).HasColumnName("ado_sync_state").HasMaxLength(16);
+            entity.Property(x => x.AdoSyncError).HasColumnName("ado_sync_error").HasMaxLength(1024);
+            entity.Property(x => x.AdoPendingStatus).HasColumnName("ado_pending_status").HasMaxLength(16);
+            entity.Property(x => x.AdoSyncAttempts).HasColumnName("ado_sync_attempts");
+            entity.Property(x => x.AdoNextRetryAt).HasColumnName("ado_next_retry_at").HasConversion(UtcConverter);
+            entity.Property(x => x.AdoLastSyncedAt).HasColumnName("ado_last_synced_at").HasConversion(UtcConverter);
             entity.Property(x => x.CreatedAt).HasColumnName("created_at").HasConversion(UtcConverter);
             entity.Property(x => x.UpdatedAt).HasColumnName("updated_at").HasConversion(UtcConverter);
             entity.Property(x => x.DeletedAt).HasColumnName("deleted_at").HasConversion(UtcConverter);
@@ -94,6 +116,111 @@ public sealed class PlannerDbContext(DbContextOptions<PlannerDbContext> options)
             entity.HasIndex(x => x.IterationId);
             entity.HasIndex(x => x.DeletedAt);
             entity.HasIndex(x => new { x.ExternalSource, x.ExternalId });
+            entity.HasIndex(x => new { x.AdoSyncState, x.AdoNextRetryAt });
+        });
+
+        modelBuilder.Entity<AdoProjectRow>(entity =>
+        {
+            entity.ToTable("ado_project");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Id).HasColumnName("id").HasMaxLength(64);
+            entity.Property(x => x.AdoProject).HasColumnName("ado_project").HasMaxLength(200).IsRequired();
+            entity.Property(x => x.DisplayName).HasColumnName("display_name").HasMaxLength(200).IsRequired();
+            entity.Property(x => x.AssignedTo).HasColumnName("assigned_to").HasMaxLength(200);
+            entity.Property(x => x.IterationPathsJson).HasColumnName("iteration_paths_json");
+            entity.Property(x => x.SkipClosed).HasColumnName("skip_closed");
+            entity.Property(x => x.AutoFetch).HasColumnName("auto_fetch");
+            entity.Property(x => x.LastSyncAt).HasColumnName("last_sync_at").HasConversion(UtcConverter);
+            entity.Property(x => x.LastSyncOk).HasColumnName("last_sync_ok");
+            entity.Property(x => x.LastSyncMessage).HasColumnName("last_sync_message").HasMaxLength(1024);
+            entity.Property(x => x.CreatedAt).HasColumnName("created_at").HasConversion(UtcConverter);
+            entity.Property(x => x.UpdatedAt).HasColumnName("updated_at").HasConversion(UtcConverter);
+            entity.Property(x => x.DeletedAt).HasColumnName("deleted_at").HasConversion(UtcConverter);
+            entity.HasIndex(x => x.AdoProject).IsUnique();
+            entity.HasIndex(x => x.DeletedAt);
+        });
+
+        modelBuilder.Entity<AdoWorkItemRow>(entity =>
+        {
+            entity.ToTable("ado_work_item");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Id).HasColumnName("id").HasMaxLength(64);
+            entity.Property(x => x.AdoProjectId).HasColumnName("ado_project_id").HasMaxLength(64).IsRequired();
+            entity.Property(x => x.ExternalId).HasColumnName("external_id").HasMaxLength(64).IsRequired();
+            entity.Property(x => x.Rev).HasColumnName("rev");
+            entity.Property(x => x.Type).HasColumnName("type").HasMaxLength(64).IsRequired();
+            entity.Property(x => x.Title).HasColumnName("title").HasMaxLength(400).IsRequired();
+            entity.Property(x => x.Notes).HasColumnName("notes");
+            entity.Property(x => x.State).HasColumnName("state").HasMaxLength(64).IsRequired();
+            entity.Property(x => x.Reason).HasColumnName("reason").HasMaxLength(128);
+            entity.Property(x => x.AssignedTo).HasColumnName("assigned_to").HasMaxLength(200);
+            entity.Property(x => x.IterationPath).HasColumnName("iteration_path").HasMaxLength(512);
+            entity.Property(x => x.Priority).HasColumnName("priority");
+            entity.Property(x => x.Tags).HasColumnName("tags").HasMaxLength(1024);
+            entity.Property(x => x.ParentExternalId).HasColumnName("parent_external_id").HasMaxLength(64);
+            entity.Property(x => x.ChangedAt).HasColumnName("changed_at").HasConversion(UtcConverter);
+            entity.Property(x => x.Url).HasColumnName("url").HasMaxLength(1024);
+            entity.Property(x => x.SyncState).HasColumnName("sync_state").HasMaxLength(16);
+            entity.Property(x => x.PendingState).HasColumnName("pending_state").HasMaxLength(64);
+            entity.Property(x => x.SyncAttempts).HasColumnName("sync_attempts");
+            entity.Property(x => x.NextRetryAt).HasColumnName("next_retry_at").HasConversion(UtcConverter);
+            entity.Property(x => x.SyncError).HasColumnName("sync_error").HasMaxLength(1024);
+            entity.Property(x => x.LastFetchedAt).HasColumnName("last_fetched_at").HasConversion(UtcConverter);
+            entity.Property(x => x.CreatedAt).HasColumnName("created_at").HasConversion(UtcConverter);
+            entity.Property(x => x.UpdatedAt).HasColumnName("updated_at").HasConversion(UtcConverter);
+            entity.Property(x => x.DeletedAt).HasColumnName("deleted_at").HasConversion(UtcConverter);
+            entity.HasIndex(x => new { x.AdoProjectId, x.ExternalId }).IsUnique();
+            entity.HasIndex(x => x.DeletedAt);
+            entity.HasIndex(x => new { x.SyncState, x.NextRetryAt });
+            entity.HasIndex(x => x.State);
+        });
+
+        modelBuilder.Entity<AdoStateRow>(entity =>
+        {
+            entity.ToTable("ado_state");
+            entity.HasKey(x => new { x.AdoProjectId, x.WorkItemType, x.Name });
+            entity.Property(x => x.AdoProjectId).HasColumnName("ado_project_id").HasMaxLength(64);
+            entity.Property(x => x.WorkItemType).HasColumnName("work_item_type").HasMaxLength(64);
+            entity.Property(x => x.Name).HasColumnName("name").HasMaxLength(64);
+            entity.Property(x => x.Category).HasColumnName("category").HasMaxLength(32);
+            entity.Property(x => x.Color).HasColumnName("color").HasMaxLength(32);
+            entity.Property(x => x.Sort).HasColumnName("sort");
+        });
+
+        modelBuilder.Entity<AdoSyncEventRow>(entity =>
+        {
+            entity.ToTable("ado_sync_event");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Id).HasColumnName("id").HasMaxLength(64);
+            entity.Property(x => x.AdoProjectId).HasColumnName("ado_project_id").HasMaxLength(64);
+            entity.Property(x => x.AdoWorkItemId).HasColumnName("ado_work_item_id").HasMaxLength(64);
+            entity.Property(x => x.Direction).HasColumnName("direction").HasMaxLength(16).IsRequired();
+            entity.Property(x => x.Ok).HasColumnName("ok");
+            entity.Property(x => x.Message).HasColumnName("message").HasMaxLength(1024).IsRequired();
+            entity.Property(x => x.Notified).HasColumnName("notified");
+            entity.Property(x => x.CreatedAt).HasColumnName("created_at").HasConversion(UtcConverter);
+            entity.HasIndex(x => new { x.Ok, x.Notified });
+            entity.HasIndex(x => x.AdoWorkItemId);
+            entity.HasIndex(x => x.CreatedAt);
+        });
+
+        modelBuilder.Entity<AdoSyncLogRow>(entity =>
+        {
+            entity.ToTable("ado_sync_log");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Id).HasColumnName("id").HasMaxLength(64);
+            entity.Property(x => x.TodoId).HasColumnName("todo_id").HasMaxLength(64);
+            entity.Property(x => x.ProjectId).HasColumnName("project_id").HasMaxLength(64);
+            entity.Property(x => x.Direction).HasColumnName("direction").HasMaxLength(16).IsRequired();
+            entity.Property(x => x.Ok).HasColumnName("ok");
+            entity.Property(x => x.Message).HasColumnName("message").HasMaxLength(1024).IsRequired();
+            entity.Property(x => x.Detail).HasColumnName("detail");
+            entity.Property(x => x.CreatedAt).HasColumnName("created_at").HasConversion(UtcConverter);
+            entity.Property(x => x.Notified).HasColumnName("notified");
+            entity.HasIndex(x => x.CreatedAt);
+            entity.HasIndex(x => x.Notified);
+            entity.HasIndex(x => x.TodoId);
+            entity.HasIndex(x => x.ProjectId);
         });
 
         modelBuilder.Entity<ProjectRow>(entity =>

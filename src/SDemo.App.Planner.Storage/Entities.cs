@@ -62,6 +62,37 @@ public sealed class TodoRow
 
     public string? ExternalUrl { get; set; }
 
+    /// <summary>ADO 原生状态名（新建 / 活动 / 已解决 / 已验证 / 已关闭）。</summary>
+    public string? ExternalState { get; set; }
+
+    /// <summary>ADO 指派给（显示名）。</summary>
+    public string? ExternalAssignedTo { get; set; }
+
+    /// <summary>ADO 迭代路径（System.IterationPath 口径）。</summary>
+    public string? ExternalIterationPath { get; set; }
+
+    /// <summary>ADO 优先级（1 最高、4 最低），与本地 Priority 反向。</summary>
+    public int? ExternalPriority { get; set; }
+
+    public DateTime? ExternalChangedAt { get; set; }
+
+    /// <summary>上次云端快照（JSON），用于判断本地/云端各自改了什么，做字段级冲突检测。</summary>
+    public string? ExternalSnapshot { get; set; }
+
+    /// <summary>状态回写队列：pending / failed；空表示没有待同步状态。</summary>
+    public string? AdoSyncState { get; set; }
+
+    public string? AdoSyncError { get; set; }
+
+    /// <summary>待回写的本地状态（TodoStatus 字符串）。</summary>
+    public string? AdoPendingStatus { get; set; }
+
+    public int AdoSyncAttempts { get; set; }
+
+    public DateTime? AdoNextRetryAt { get; set; }
+
+    public DateTime? AdoLastSyncedAt { get; set; }
+
     public DateTime CreatedAt { get; set; }
 
     public DateTime UpdatedAt { get; set; }
@@ -72,6 +103,170 @@ public sealed class TodoRow
 
     /// <summary>todo_fts 的 rowid；索引时写入，避免按不可索引列删 FTS 行。</summary>
     public long? FtsRowId { get; set; }
+}
+
+/// <summary>
+/// ADO 同步日志：自动获取与状态回写的结果，用于详情页展示最近记录与失败提醒。
+/// 与 todo 分开存，删除任务后日志仍保留。
+/// </summary>
+public sealed class AdoSyncLogRow
+{
+    public string Id { get; set; } = string.Empty;
+
+    public string? TodoId { get; set; }
+
+    public string? ProjectId { get; set; }
+
+    /// <summary>pull / push / auto。</summary>
+    public string Direction { get; set; } = "pull";
+
+    public bool Ok { get; set; }
+
+    public string Message { get; set; } = string.Empty;
+
+    public string? Detail { get; set; }
+
+    public DateTime CreatedAt { get; set; }
+
+    /// <summary>Host 是否已经弹过提醒，避免重复打扰。</summary>
+    public bool Notified { get; set; }
+}
+
+/// <summary>
+/// 独立的 ADO 项目：一个云端项目一条。与本地 <see cref="ProjectRow"/> 没有外键，
+/// 也不参与本地六状态；同步范围与自动获取开关都挂在它身上。
+/// </summary>
+public sealed class AdoProjectRow
+{
+    public string Id { get; set; } = string.Empty;
+
+    /// <summary>云端项目名（_apis/projects 的 name）。</summary>
+    public string AdoProject { get; set; } = string.Empty;
+
+    public string DisplayName { get; set; } = string.Empty;
+
+    /// <summary>只同步指派给这个人；空=全部，@Me=PAT 账号。</summary>
+    public string? AssignedTo { get; set; }
+
+    /// <summary>只同步这些迭代路径（JSON 字符串数组）；空=全部。</summary>
+    public string? IterationPathsJson { get; set; }
+
+    public bool SkipClosed { get; set; }
+
+    public bool AutoFetch { get; set; }
+
+    public DateTime? LastSyncAt { get; set; }
+
+    public bool LastSyncOk { get; set; }
+
+    public string? LastSyncMessage { get; set; }
+
+    public DateTime CreatedAt { get; set; }
+
+    public DateTime UpdatedAt { get; set; }
+
+    public DateTime? DeletedAt { get; set; }
+}
+
+/// <summary>
+/// 独立的 ADO 工作项。状态 <see cref="State"/> 是云端原生状态名，不做本地映射；
+/// 断网改状态时 <see cref="PendingState"/> 保留目标值，联网后由后台队列回写。
+/// </summary>
+public sealed class AdoWorkItemRow
+{
+    public string Id { get; set; } = string.Empty;
+
+    public string AdoProjectId { get; set; } = string.Empty;
+
+    /// <summary>云端工作项 id（数字字符串）。</summary>
+    public string ExternalId { get; set; } = string.Empty;
+
+    public int Rev { get; set; }
+
+    /// <summary>Bug / Task / 需求 / 缺陷……原样保存。</summary>
+    public string Type { get; set; } = string.Empty;
+
+    public string Title { get; set; } = string.Empty;
+
+    public string? Notes { get; set; }
+
+    /// <summary>云端原生状态名。</summary>
+    public string State { get; set; } = string.Empty;
+
+    public string? Reason { get; set; }
+
+    public string? AssignedTo { get; set; }
+
+    public string? IterationPath { get; set; }
+
+    /// <summary>ADO 优先级（1 最高、4 最低）。</summary>
+    public int? Priority { get; set; }
+
+    /// <summary>标签的分号分隔原始文本。</summary>
+    public string? Tags { get; set; }
+
+    public string? ParentExternalId { get; set; }
+
+    public DateTime? ChangedAt { get; set; }
+
+    public string? Url { get; set; }
+
+    /// <summary>pending / failed；空表示状态已与云端一致。</summary>
+    public string? SyncState { get; set; }
+
+    /// <summary>等待回写的云端状态名。</summary>
+    public string? PendingState { get; set; }
+
+    public int SyncAttempts { get; set; }
+
+    public DateTime? NextRetryAt { get; set; }
+
+    public string? SyncError { get; set; }
+
+    public DateTime? LastFetchedAt { get; set; }
+
+    public DateTime CreatedAt { get; set; }
+
+    public DateTime UpdatedAt { get; set; }
+
+    public DateTime? DeletedAt { get; set; }
+}
+
+/// <summary>某云端项目 + 工作项类型允许的状态目录；离线时用它渲染状态下拉。</summary>
+public sealed class AdoStateRow
+{
+    public string AdoProjectId { get; set; } = string.Empty;
+
+    public string WorkItemType { get; set; } = string.Empty;
+
+    public string Name { get; set; } = string.Empty;
+
+    public string? Category { get; set; }
+
+    public string? Color { get; set; }
+
+    public int Sort { get; set; }
+}
+
+/// <summary>ADO 同步记录：自动获取、详情刷新、状态回写的结果；失败未提醒的行供 Host 弹卡。</summary>
+public sealed class AdoSyncEventRow
+{
+    public string Id { get; set; } = string.Empty;
+
+    public string? AdoProjectId { get; set; }
+
+    public string? AdoWorkItemId { get; set; }
+
+    /// <summary>pull / push / auto。</summary>
+    public string Direction { get; set; } = "pull";
+
+    public bool Ok { get; set; }
+
+    public string Message { get; set; } = string.Empty;
+
+    public bool Notified { get; set; }
+
+    public DateTime CreatedAt { get; set; }
 }
 
 /// <summary>

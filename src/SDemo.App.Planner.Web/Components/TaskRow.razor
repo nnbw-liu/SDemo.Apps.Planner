@@ -15,7 +15,6 @@
                 <span class="kind @KindClass(Todo.Kind)">@KindLabel(Todo.Kind)</span>
             }
             <span class="task-title">@Todo.Title</span>
-            <AdoBadge Source="@Todo.ExternalSource" ExternalId="@Todo.ExternalId" />
             @if (ShowCompletedToday)
             {
                 <span class="done-on-chip" title="当天完成"><Icon Name="check" Size="9" /> 当天完成</span>

@@ -17,6 +17,359 @@ namespace SDemo.App.Planner.Storage.Migrations
 #pragma warning disable 612, 618
             modelBuilder.HasAnnotation("ProductVersion", "10.0.12");
 
+            modelBuilder.Entity("SDemo.App.Planner.Storage.AdoProjectRow", b =>
+                {
+                    b.Property<string>("Id")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("id");
+
+                    b.Property<string>("AdoProject")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("ado_project");
+
+                    b.Property<string>("AssignedTo")
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("assigned_to");
+
+                    b.Property<bool>("AutoFetch")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("auto_fetch");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("created_at");
+
+                    b.Property<DateTime?>("DeletedAt")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("deleted_at");
+
+                    b.Property<string>("DisplayName")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("display_name");
+
+                    b.Property<string>("IterationPathsJson")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("iteration_paths_json");
+
+                    b.Property<DateTime?>("LastSyncAt")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("last_sync_at");
+
+                    b.Property<string>("LastSyncMessage")
+                        .HasMaxLength(1024)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("last_sync_message");
+
+                    b.Property<bool>("LastSyncOk")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("last_sync_ok");
+
+                    b.Property<bool>("SkipClosed")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("skip_closed");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("updated_at");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AdoProject")
+                        .IsUnique();
+
+                    b.HasIndex("DeletedAt");
+
+                    b.ToTable("ado_project", (string)null);
+                });
+
+            modelBuilder.Entity("SDemo.App.Planner.Storage.AdoStateRow", b =>
+                {
+                    b.Property<string>("AdoProjectId")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("ado_project_id");
+
+                    b.Property<string>("WorkItemType")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("work_item_type");
+
+                    b.Property<string>("Name")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("name");
+
+                    b.Property<string>("Category")
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("category");
+
+                    b.Property<string>("Color")
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("color");
+
+                    b.Property<int>("Sort")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("sort");
+
+                    b.HasKey("AdoProjectId", "WorkItemType", "Name");
+
+                    b.ToTable("ado_state", (string)null);
+                });
+
+            modelBuilder.Entity("SDemo.App.Planner.Storage.AdoSyncEventRow", b =>
+                {
+                    b.Property<string>("Id")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("id");
+
+                    b.Property<string>("AdoProjectId")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("ado_project_id");
+
+                    b.Property<string>("AdoWorkItemId")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("ado_work_item_id");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("Direction")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("direction");
+
+                    b.Property<string>("Message")
+                        .IsRequired()
+                        .HasMaxLength(1024)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("message");
+
+                    b.Property<bool>("Notified")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("notified");
+
+                    b.Property<bool>("Ok")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("ok");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AdoWorkItemId");
+
+                    b.HasIndex("CreatedAt");
+
+                    b.HasIndex("Ok", "Notified");
+
+                    b.ToTable("ado_sync_event", (string)null);
+                });
+
+            modelBuilder.Entity("SDemo.App.Planner.Storage.AdoSyncLogRow", b =>
+                {
+                    b.Property<string>("Id")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("id");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("Detail")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("detail");
+
+                    b.Property<string>("Direction")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("direction");
+
+                    b.Property<string>("Message")
+                        .IsRequired()
+                        .HasMaxLength(1024)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("message");
+
+                    b.Property<bool>("Notified")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("notified");
+
+                    b.Property<bool>("Ok")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("ok");
+
+                    b.Property<string>("ProjectId")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("project_id");
+
+                    b.Property<string>("TodoId")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("todo_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CreatedAt");
+
+                    b.HasIndex("Notified");
+
+                    b.HasIndex("ProjectId");
+
+                    b.HasIndex("TodoId");
+
+                    b.ToTable("ado_sync_log", (string)null);
+                });
+
+            modelBuilder.Entity("SDemo.App.Planner.Storage.AdoWorkItemRow", b =>
+                {
+                    b.Property<string>("Id")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("id");
+
+                    b.Property<string>("AdoProjectId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("ado_project_id");
+
+                    b.Property<string>("AssignedTo")
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("assigned_to");
+
+                    b.Property<DateTime?>("ChangedAt")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("changed_at");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("created_at");
+
+                    b.Property<DateTime?>("DeletedAt")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("deleted_at");
+
+                    b.Property<string>("ExternalId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("external_id");
+
+                    b.Property<string>("IterationPath")
+                        .HasMaxLength(512)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("iteration_path");
+
+                    b.Property<DateTime?>("LastFetchedAt")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("last_fetched_at");
+
+                    b.Property<DateTime?>("NextRetryAt")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("next_retry_at");
+
+                    b.Property<string>("Notes")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("notes");
+
+                    b.Property<string>("ParentExternalId")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("parent_external_id");
+
+                    b.Property<string>("PendingState")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("pending_state");
+
+                    b.Property<int?>("Priority")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("priority");
+
+                    b.Property<string>("Reason")
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("reason");
+
+                    b.Property<int>("Rev")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("rev");
+
+                    b.Property<string>("State")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("state");
+
+                    b.Property<int>("SyncAttempts")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("sync_attempts");
+
+                    b.Property<string>("SyncError")
+                        .HasMaxLength(1024)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("sync_error");
+
+                    b.Property<string>("SyncState")
+                        .HasMaxLength(16)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("sync_state");
+
+                    b.Property<string>("Tags")
+                        .HasMaxLength(1024)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("tags");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasMaxLength(400)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("title");
+
+                    b.Property<string>("Type")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("type");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("updated_at");
+
+                    b.Property<string>("Url")
+                        .HasMaxLength(1024)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("url");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DeletedAt");
+
+                    b.HasIndex("State");
+
+                    b.HasIndex("AdoProjectId", "ExternalId")
+                        .IsUnique();
+
+                    b.HasIndex("SyncState", "NextRetryAt");
+
+                    b.ToTable("ado_work_item", (string)null);
+                });
+
             modelBuilder.Entity("SDemo.App.Planner.Storage.AppSettingRow", b =>
                 {
                     b.Property<string>("Key")
@@ -1048,6 +1401,33 @@ namespace SDemo.App.Planner.Storage.Migrations
                         .HasColumnType("TEXT")
                         .HasColumnName("id");
 
+                    b.Property<DateTime?>("AdoLastSyncedAt")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("ado_last_synced_at");
+
+                    b.Property<DateTime?>("AdoNextRetryAt")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("ado_next_retry_at");
+
+                    b.Property<string>("AdoPendingStatus")
+                        .HasMaxLength(16)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("ado_pending_status");
+
+                    b.Property<int>("AdoSyncAttempts")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("ado_sync_attempts");
+
+                    b.Property<string>("AdoSyncError")
+                        .HasMaxLength(1024)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("ado_sync_error");
+
+                    b.Property<string>("AdoSyncState")
+                        .HasMaxLength(16)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("ado_sync_state");
+
                     b.Property<string>("ArtifactsJson")
                         .HasColumnType("TEXT")
                         .HasColumnName("artifacts_json");
@@ -1073,19 +1453,46 @@ namespace SDemo.App.Planner.Storage.Migrations
                         .HasColumnType("TEXT")
                         .HasColumnName("due_at");
 
+                    b.Property<string>("ExternalAssignedTo")
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("external_assigned_to");
+
+                    b.Property<DateTime?>("ExternalChangedAt")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("external_changed_at");
+
                     b.Property<string>("ExternalId")
                         .HasMaxLength(64)
                         .HasColumnType("TEXT")
                         .HasColumnName("external_id");
 
+                    b.Property<string>("ExternalIterationPath")
+                        .HasMaxLength(512)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("external_iteration_path");
+
+                    b.Property<int?>("ExternalPriority")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("external_priority");
+
                     b.Property<int?>("ExternalRev")
                         .HasColumnType("INTEGER")
                         .HasColumnName("external_rev");
+
+                    b.Property<string>("ExternalSnapshot")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("external_snapshot");
 
                     b.Property<string>("ExternalSource")
                         .HasMaxLength(32)
                         .HasColumnType("TEXT")
                         .HasColumnName("external_source");
+
+                    b.Property<string>("ExternalState")
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("external_state");
 
                     b.Property<string>("ExternalUrl")
                         .HasMaxLength(1024)
@@ -1188,6 +1595,8 @@ namespace SDemo.App.Planner.Storage.Migrations
                     b.HasIndex("ProjectId");
 
                     b.HasIndex("Status");
+
+                    b.HasIndex("AdoSyncState", "AdoNextRetryAt");
 
                     b.HasIndex("ExternalSource", "ExternalId");
 

@@ -23,6 +23,7 @@ internal sealed class ReminderToastWindow : Window
     private readonly List<TextBlock> _details = [];
     private readonly List<Border> _icons = [];
     private readonly List<Border> _separators = [];
+    private readonly string _header;
     private Border _card = null!;
     private Border _accentDot = null!;
     private TextBlock _eyebrow = null!;
@@ -30,8 +31,9 @@ internal sealed class ReminderToastWindow : Window
     private DropShadowEffect _shadow = null!;
     private bool _closed;
 
-    private ReminderToastWindow(IReadOnlyList<RoutineReminderDto> reminders)
+    private ReminderToastWindow(IReadOnlyList<RoutineReminderDto> reminders, string header)
     {
+        _header = header;
         WindowStyle = WindowStyle.None;
         AllowsTransparency = true;
         Background = Brushes.Transparent;
@@ -71,6 +73,23 @@ internal sealed class ReminderToastWindow : Window
     }
 
     public static void ShowReminders(IReadOnlyList<RoutineReminderDto> reminders)
+        => Show(reminders, "日常提醒");
+
+    /// <summary>ADO 自动回写彻底失败时的提醒；标题与日常提醒区分开。</summary>
+    public static void ShowAdoNotices(IReadOnlyList<AdoSyncNoticeDto> notices)
+    {
+        var reminders = notices.Select(n => new RoutineReminderDto
+        {
+            RoutineId = n.WorkItemId ?? n.ProjectId ?? "ado",
+            Title = n.Title,
+            Emoji = "⚠",
+            Message = n.Message,
+            ScheduledFor = n.CreatedAt,
+        }).ToList();
+        Show(reminders, "ADO 同步");
+    }
+
+    private static void Show(IReadOnlyList<RoutineReminderDto> reminders, string header)
     {
         if (reminders.Count == 0)
         {
@@ -80,7 +99,7 @@ internal sealed class ReminderToastWindow : Window
         try
         {
             _current?.Close();
-            var toast = new ReminderToastWindow(reminders);
+            var toast = new ReminderToastWindow(reminders, header);
             _current = toast;
             toast.Show();
         }
@@ -140,7 +159,7 @@ internal sealed class ReminderToastWindow : Window
         };
         _eyebrow = new TextBlock
         {
-            Text = "日常提醒",
+            Text = _header,
             FontSize = 10,
             FontWeight = FontWeights.SemiBold,
         };

@@ -1,0 +1,242 @@
+@inject AdoService Ado
+
+<Modal Title="@_item.Title" Eyebrow="ADO 工作项" SizeClass="modal-md" OnClose="Close">
+    <ChildContent>
+        <div class="ado-detail-head">
+            <span class="task-state @StateClass(_item.State)" title="云端状态">
+                <span class="task-state-dot"></span>
+                <span class="task-state-text">@_item.State</span>
+            </span>
+            <span class="ado-chip">#@_item.ExternalId</span>
+            <span class="ado-detail-type">@_item.Type</span>
+            @if (_item.SyncState == "failed")
+            {
+                <span class="ado-sync-chip failed" title="@_item.SyncError">同步失败</span>
+            }
+            else if (!string.IsNullOrWhiteSpace(_item.PendingState))
+            {
+                <span class="ado-sync-chip" title="@_item.SyncError">待同步 → @_item.PendingState</span>
+            }
+            @if (!string.IsNullOrWhiteSpace(_item.Url))
+            {
+                <a class="text-link" href="@_item.Url" target="_blank" rel="noreferrer">
+                    <Icon Name="external" Size="13" /> 在 ADO 打开
+                </a>
+            }
+        </div>
+
+        @if (_refreshing)
+        {
+            <p class="settings-footnote">正在从云端刷新…</p>
+        }
+        else if (_note is not null)
+        {
+            <p class="ado-offline-note">@_note</p>
+        }
+
+        <dl class="detail-grid">
+            <div>
+                <dt>指派给</dt>
+                <dd>@(string.IsNullOrWhiteSpace(_item.AssignedTo) ? "—" : _item.AssignedTo)</dd>
+            </div>
+            <div>
+                <dt>迭代</dt>
+                <dd>@(string.IsNullOrWhiteSpace(_item.IterationPath) ? "—" : _item.IterationPath)</dd>
+            </div>
+            <div>
+                <dt>优先级</dt>
+                <dd>@(_item.AdoPriority is { } priority ? $"P{priority}" : "—")</dd>
+            </div>
+            <div>
+                <dt>原因</dt>
+                <dd>@(string.IsNullOrWhiteSpace(_item.Reason) ? "—" : _item.Reason)</dd>
+            </div>
+            <div>
+                <dt>标签</dt>
+                <dd>@(string.IsNullOrWhiteSpace(_item.Tags) ? "—" : _item.Tags)</dd>
+            </div>
+            <div>
+                <dt>父工作项</dt>
+                <dd>@(string.IsNullOrWhiteSpace(_item.ParentExternalId) ? "—" : $"#{_item.ParentExternalId}")</dd>
+            </div>
+            <div>
+                <dt>最后变更</dt>
+                <dd>@(_item.ChangedAt is { } changed ? changed.ToLocalTime().ToString("yyyy-MM-dd HH:mm") : "—")</dd>
+            </div>
+            <div>
+                <dt>本地缓存 rev</dt>
+                <dd>@_item.Rev</dd>
+            </div>
+        </dl>
+
+        <section class="ado-state-section">
+            <span class="eyebrow">云端状态</span>
+            @if (_states.Count == 0)
+            {
+                <p class="settings-footnote">这个工作项类型还没有读取到可用状态；刷新后会重试。</p>
+            }
+            else
+            {
+                <div class="ado-state-options">
+                    @foreach (var state in _states.OrderBy(s => s.Sort))
+                    {
+                        var target = state.Name;
+                        <button class="ado-state-btn @(_item.State == target ? "active" : "")"
+                                style="--state-color:@(state.Color ?? StateColor(target))"
+                                disabled="@_busy"
+                                @onclick="() => ChangeStateAsync(target)">
+                            @target
+                        </button>
+                    }
+                </div>
+                <p class="settings-footnote">状态直接使用 ADO 工作项类型的标准；断网时会排队，联网后自动回写。</p>
+            }
+        </section>
+
+        @if (!string.IsNullOrWhiteSpace(_item.Notes))
+        {
+            <section class="task-detail-section">
+                <div class="task-detail-section-head">
+                    <span class="eyebrow">描述（云端）</span>
+                </div>
+                <div class="markdown-body">
+                    <MarkdownView Text="@_item.Notes" />
+                </div>
+            </section>
+        }
+    </ChildContent>
+    <Footer>
+        <button class="btn btn-ghost" @onclick="Close">关闭</button>
+        <button class="btn" @onclick="RefreshAsync" disabled="@_refreshing || _busy">
+            <Icon Name="repeat" Size="14" /> @(_refreshing ? "刷新中…" : "从云端刷新")
+        </button>
+    </Footer>
+</Modal>
+
+@code {
+    [Parameter]
+    public required AdoWorkItemDto WorkItem { get; set; }
+
+    [Parameter]
+    public required AdoProjectDto Project { get; set; }
+
+    [Parameter]
+    public EventCallback OnClose { get; set; }
+
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    private AdoWorkItemDto _item = default!;
+    private IReadOnlyList<AdoStateDto> _states = [];
+    private bool _refreshing;
+    private bool _busy;
+    private string? _note;
+
+    protected override void OnInitialized()
+    {
+        _item = WorkItem;
+        _states = Ado.GetStates(Project.Id, WorkItem.Type);
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            await RefreshAsync();
+        }
+    }
+
+    private async Task RefreshAsync()
+    {
+        if (_refreshing || _busy || string.IsNullOrWhiteSpace(_item.Id))
+        {
+            return;
+        }
+
+        _refreshing = true;
+        _note = null;
+        try
+        {
+            var result = await Ado.RefreshWorkItemAsync(_item.Id);
+            if (result.Ok)
+            {
+                _item = Ado.GetWorkItem(_item.Id) ?? result.WorkItem ?? _item;
+                _states = await Ado.RefreshStatesAsync(Project.Id, _item.Type);
+                _ = OnChanged.InvokeAsync();
+            }
+            else
+            {
+                _note = result.Message;
+            }
+        }
+        catch (Exception ex)
+        {
+            _note = $"刷新失败，继续使用本地缓存：{ex.Message}";
+        }
+        finally
+        {
+            _refreshing = false;
+        }
+    }
+
+    private async Task ChangeStateAsync(string state)
+    {
+        if (_busy || string.IsNullOrWhiteSpace(_item.Id) || string.Equals(_item.State, state, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _busy = true;
+        _note = null;
+        try
+        {
+            var result = await Ado.ChangeStateAsync(_item.Id, state);
+            if (result.WorkItem is not null)
+            {
+                _item = result.WorkItem;
+            }
+
+            _note = result.Queued
+                ? "当前连不上 ADO，状态已排队；联网后会自动重试。"
+                : result.Ok ? null : result.Message;
+            if (result.Ok && !result.Queued)
+            {
+                _states = Ado.GetStates(Project.Id, _item.Type);
+            }
+
+            _ = OnChanged.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            _note = $"状态没有改成：{ex.Message}";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private void Close() => _ = OnClose.InvokeAsync();
+
+    private static string StateClass(string state) => state switch
+    {
+        "新建" or "New" or "To Do" or "Proposed" => "state-open",
+        "活动" or "Active" or "In Progress" or "Doing" or "Committed" => "state-doing",
+        "已解决" or "Resolved" => "state-done",
+        "已验证" or "Verified" => "state-verified",
+        "已关闭" or "Closed" or "Done" or "Completed" => "state-closed",
+        "已删除" or "Removed" or "Canceled" => "state-canceled",
+        _ => "state-open",
+    };
+
+    private static string StateColor(string state) => state switch
+    {
+        "新建" or "New" or "To Do" or "Proposed" => "#8A93A6",
+        "活动" or "Active" or "In Progress" or "Doing" or "Committed" => "#4C8DFF",
+        "已解决" or "Resolved" => "#3FB984",
+        "已验证" or "Verified" => "#2E9E76",
+        "已关闭" or "Closed" or "Done" or "Completed" => "#6B7280",
+        "已删除" or "Removed" or "Canceled" => "#D9534F",
+        _ => "#8A93A6",
+    };
+}

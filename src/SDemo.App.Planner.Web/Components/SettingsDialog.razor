@@ -1,7 +1,7 @@
 @using SDemo.App.Planner.Web
 @inherits PlannerPageBase
 @inject ThemeService Theme
-@inject AdoImportService Ado
+@inject AdoService Ado
 @inject IPlatformFiles Files
 
 <Modal Title="设置" Eyebrow="Preferences" SizeClass="modal-lg" OnClose="Close">
@@ -79,7 +79,7 @@
                     <section class="settings-section">
                         <header class="settings-section-head">
                             <h3>Azure DevOps</h3>
-                            <p>只读镜像：冲刺与任务从 ADO 同步进来，ADO 是权威源，本地手工条目不会被改动。这里只配「连得上」——集合地址与 PAT；同步哪个云端项目、拉哪些人/迭代，到项目页里设置。</p>
+                            <p>ADO 与本地完全分开：ADO 项目和工作项在独立页面，状态直接用云端工作项类型的状态。这里只配「连得上」——集合地址与 PAT；添加哪个云端项目、拉哪些人/迭代，到「ADO」页里设置。</p>
                         </header>
 
                         @if (_adoError is not null)
@@ -90,7 +90,7 @@
                         <div class="settings-master @(_adoEnabled ? "" : "is-off")">
                             <div>
                                 <strong>启用 Azure DevOps 接入</strong>
-                                <small>@(_adoEnabled ? "项目里可以随时手动同步。" : "已关闭，项目里的同步入口与徽标都不再显示。")</small>
+                                <small>@(_adoEnabled ? "ADO 页可以添加项目并手动刷新。" : "已关闭，导航里的 ADO 入口不再显示。")</small>
                             </div>
                             <label class="toggle">
                                 <input type="checkbox" checked="@_adoEnabled" @onchange="e => _adoEnabled = e.Value is true" />
@@ -111,6 +111,33 @@
                                    @bind="_adoPat" />
                         </label>
 
+                        <div class="settings-master @(_autoEnabled ? "" : "is-off")">
+                            <div>
+                                <strong>自动获取云端更新</strong>
+                                <small>全局开关；具体项目还要在「ADO」页里打开。打开工作项详情仍会强制刷新一次。</small>
+                            </div>
+                            <label class="toggle">
+                                <input type="checkbox" checked="@_autoEnabled" @onchange="e => _autoEnabled = e.Value is true" />
+                                <span class="toggle-track"></span>
+                            </label>
+                        </div>
+
+                        <div class="field">
+                            <span>自动获取间隔</span>
+                            <SelectBox TValue="int"
+                                       Value="_autoInterval"
+                                       ValueChanged="value => _autoInterval = value"
+                                       Options="IntervalOptions" />
+                        </div>
+
+                        <div class="field">
+                            <span>单次网络超时</span>
+                            <SelectBox TValue="int"
+                                       Value="_autoTimeout"
+                                       ValueChanged="value => _autoTimeout = value"
+                                       Options="TimeoutOptions" />
+                        </div>
+
                         <div class="settings-ado-actions">
                             <button type="button" class="btn btn-primary" @onclick="SaveAdo" disabled="@_adoBusy">保存</button>
                             <button type="button" class="btn" @onclick="TestAdo" disabled="@_adoBusy">测试连接</button>
@@ -127,7 +154,7 @@
                         }
 
                         <p class="settings-footnote">
-                            同步哪个云端项目、指派人、迭代范围，都在「项目 → 云端项目」里配；配好后再点「从 ADO 同步」。
+                            到「ADO」页添加云端项目、选指派人/迭代范围；之后可手动刷新，或按上面的间隔自动获取。
                         </p>
                     </section>
                 }
@@ -263,10 +290,28 @@
     private string _adoCollection = string.Empty;
     private string _adoPat = string.Empty;
     private bool _adoEnabled = true;
+    private bool _autoEnabled;
+    private int _autoInterval = 15;
+    private int _autoTimeout = 8;
     private bool _adoBusy;
     private string? _adoError;
     private string? _adoNotice;
     private AdoConnectionTestDto? _adoTest;
+
+    private static readonly IReadOnlyList<SelectOption<int>> IntervalOptions =
+    [
+        new(5, "5 分钟"),
+        new(15, "15 分钟"),
+        new(30, "30 分钟"),
+        new(60, "60 分钟"),
+    ];
+
+    private static readonly IReadOnlyList<SelectOption<int>> TimeoutOptions =
+    [
+        new(5, "5 秒"),
+        new(8, "8 秒"),
+        new(15, "15 秒"),
+    ];
 
     private AttachmentSettingsDto _attach = new() { RootDirectory = string.Empty, DefaultDirectory = string.Empty };
     private string _attachRoot = string.Empty;
@@ -415,6 +460,10 @@
         _adoError = null;
         _adoNotice = null;
         _adoTest = null;
+        var auto = Ado.GetAutoFetchSettings();
+        _autoEnabled = auto.Enabled;
+        _autoInterval = auto.IntervalMinutes;
+        _autoTimeout = auto.TimeoutSeconds;
     }
 
     private AdoConnectionInput AdoInput() => new()
@@ -432,7 +481,14 @@
         {
             _ado = Ado.SaveConnection(AdoInput());
             _adoPat = string.Empty;
+            Ado.SaveAutoFetchSettings(new AdoAutoFetchSettingsDto
+            {
+                Enabled = _autoEnabled,
+                IntervalMinutes = _autoInterval,
+                TimeoutSeconds = _autoTimeout,
+            });
             _adoNotice = "已保存连接设置。";
+            Ui.Refresh();
         }
         catch (PlannerException ex)
         {
@@ -448,7 +504,10 @@
         _adoTest = null;
         try
         {
-            _adoTest = await Ado.TestConnectionAsync(AdoInput());
+            Ado.SaveConnection(AdoInput());
+            _adoPat = string.Empty;
+            _adoTest = await Ado.TestConnectionAsync();
+            Ui.Refresh();
         }
         catch (PlannerException ex)
         {

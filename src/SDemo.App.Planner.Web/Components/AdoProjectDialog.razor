@@ -1,0 +1,302 @@
+@inject AdoService Ado
+
+<Modal Title="添加 ADO 项目" Eyebrow="云端项目" SizeClass="modal-md" OnClose="Close">
+    <ChildContent>
+        @if (_loading)
+        {
+            <p class="settings-footnote">正在读取云端项目…</p>
+        }
+        else if (_projects.Count == 0 && _error is not null)
+        {
+            <p class="form-error">@_error</p>
+            <button class="btn btn-ghost btn-sm" @onclick="LoadProjectsAsync">重试</button>
+        }
+        else
+        {
+            <div class="field field-full">
+                <span>云端项目</span>
+                <SelectBox TValue="string"
+                           Value="_projectName"
+                           ValueChanged="OnProjectChanged"
+                           Options="ProjectOptions" />
+            </div>
+
+            <div class="field field-full">
+                <span>指派人</span>
+                @if (_assigneesLoading)
+                {
+                    <div class="input selectbox-value placeholder">正在读取指派人…</div>
+                }
+                else if (_assignees.Count > 0)
+                {
+                    <SelectBox TValue="string"
+                               Value="_assignedTo"
+                               ValueChanged="value => _assignedTo = value"
+                               Options="AssigneeOptions"
+                               Placeholder="全部（不过滤）" />
+                }
+                else
+                {
+                    <input class="input" placeholder="留空=全部；也可手填显示名"
+                           @bind="_assignedTo" @bind:event="oninput" />
+                }
+                <small class="form-hint">留空表示全部；下拉来自这个项目工作项里出现过的指派人。</small>
+            </div>
+
+            <div class="field field-full">
+                <span>迭代范围</span>
+                <div class="ado-iteration-picker">
+                    @if (_iterationsLoading)
+                    {
+                        <span class="settings-footnote">正在读取迭代…</span>
+                    }
+                    else if (_iterations.Count == 0)
+                    {
+                        <span class="settings-footnote">没有可选的迭代；不勾选表示全部。</span>
+                    }
+                    else
+                    {
+                        <div class="ado-iteration-tools">
+                            <button class="btn btn-ghost btn-sm" @onclick="SelectAllIterations">全选</button>
+                            <button class="btn btn-ghost btn-sm" @onclick="ClearIterations">清空</button>
+                        </div>
+                        @foreach (var iteration in _iterations)
+                        {
+                            var path = iteration.Path;
+                            <label class="ado-iteration-item" style="padding-left:@((iteration.Depth - 1) * 16 + 4)px">
+                                <input type="checkbox" checked="@_iterationPaths.Contains(path)"
+                                       @onchange="e => ToggleIteration(path, e.Value is true)" />
+                                <span>@iteration.Name</span>
+                                @if (iteration.StartAt is not null || iteration.EndAt is not null)
+                                {
+                                    <small>@iteration.StartAt?.ToLocalTime().ToString("MM-dd") – @iteration.EndAt?.ToLocalTime().ToString("MM-dd")</small>
+                                }
+                            </label>
+                        }
+                        <span class="settings-footnote">不勾选=全部迭代；勾了会连同子节点与祖先一起保留。</span>
+                    }
+                </div>
+            </div>
+
+            <div class="toggle-row">
+                <span>只同步未关闭</span>
+                <label class="toggle">
+                    <input type="checkbox" @bind="_skipClosed" />
+                    <span class="toggle-track"></span>
+                </label>
+            </div>
+
+            <div class="toggle-row">
+                <span>加入后台自动获取</span>
+                <label class="toggle">
+                    <input type="checkbox" @bind="_autoFetch" />
+                    <span class="toggle-track"></span>
+                </label>
+            </div>
+
+            @if (_error is not null)
+            {
+                <p class="form-error">@_error</p>
+            }
+
+            @if (_busy)
+            {
+                <p class="settings-footnote">正在拉取项目与工作项，第一次可能要一会儿…</p>
+            }
+        }
+    </ChildContent>
+    <Footer>
+        <button class="btn btn-ghost" @onclick="Close">取消</button>
+        <button class="btn btn-primary" @onclick="AddAsync" disabled="@(_busy || _loading || string.IsNullOrWhiteSpace(_projectName))">
+            @(_busy ? "添加中…" : "添加并同步")
+        </button>
+    </Footer>
+</Modal>
+
+@code {
+    [Parameter]
+    public EventCallback OnClose { get; set; }
+
+    [Parameter]
+    public EventCallback<string> OnAdded { get; set; }
+
+    private IReadOnlyList<AdoProjectRefDto> _projects = [];
+    private IReadOnlyList<AdoIterationRefDto> _iterations = [];
+    private IReadOnlyList<AdoAssigneeDto> _assignees = [];
+    private readonly HashSet<string> _iterationPaths = new(StringComparer.OrdinalIgnoreCase);
+    private string _projectName = string.Empty;
+    private string _assignedTo = string.Empty;
+    private bool _skipClosed;
+    private bool _autoFetch;
+    private bool _loading = true;
+    private bool _iterationsLoading;
+    private bool _assigneesLoading;
+    private bool _busy;
+    private string? _error;
+
+    private IReadOnlyList<SelectOption<string>> ProjectOptions =>
+        _projects.Select(p => new SelectOption<string>(p.Name, p.Name)).ToList();
+
+    private IReadOnlyList<SelectOption<string>> AssigneeOptions =>
+    [
+        new(string.Empty, "全部（不过滤）"),
+        .. _assignees.Select(a => new SelectOption<string>(
+            a.DisplayName,
+            a.WorkItemCount > 0 ? $"{a.DisplayName} · {a.WorkItemCount}" : a.DisplayName)),
+    ];
+
+    protected override async Task OnInitializedAsync() => await LoadProjectsAsync();
+
+    private async Task LoadProjectsAsync()
+    {
+        _loading = true;
+        _error = null;
+        try
+        {
+            var result = await Ado.ListCloudProjectsAsync();
+            if (!result.Ok)
+            {
+                _error = result.Message;
+                return;
+            }
+
+            _projects = result.Projects;
+            _projectName = _projects.FirstOrDefault()?.Name ?? string.Empty;
+            if (_projectName.Length > 0)
+            {
+                await Task.WhenAll(
+                    LoadIterationsAsync(_projectName),
+                    LoadAssigneesAsync(_projectName));
+            }
+        }
+        catch (Exception ex)
+        {
+            _error = $"读取云端项目失败：{ex.Message}";
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task OnProjectChanged(string value)
+    {
+        _projectName = value;
+        _assignedTo = string.Empty;
+        _iterationPaths.Clear();
+        await Task.WhenAll(
+            LoadIterationsAsync(value),
+            LoadAssigneesAsync(value));
+    }
+
+    private async Task LoadIterationsAsync(string projectName)
+    {
+        if (string.IsNullOrWhiteSpace(projectName))
+        {
+            _iterations = [];
+            return;
+        }
+
+        _iterationsLoading = true;
+        try
+        {
+            var result = await Ado.ListCloudIterationsAsync(projectName);
+            _iterations = result.Ok ? result.Iterations : [];
+        }
+        catch
+        {
+            _iterations = [];
+        }
+        finally
+        {
+            _iterationsLoading = false;
+        }
+    }
+
+    private async Task LoadAssigneesAsync(string projectName)
+    {
+        if (string.IsNullOrWhiteSpace(projectName))
+        {
+            _assignees = [];
+            return;
+        }
+
+        _assigneesLoading = true;
+        try
+        {
+            var result = await Ado.ListCloudAssigneesAsync(projectName);
+            _assignees = result.Ok ? result.Assignees : [];
+        }
+        catch
+        {
+            _assignees = [];
+        }
+        finally
+        {
+            _assigneesLoading = false;
+        }
+    }
+
+    private void ToggleIteration(string path, bool selected)
+    {
+        if (selected)
+        {
+            _iterationPaths.Add(path);
+        }
+        else
+        {
+            _iterationPaths.Remove(path);
+        }
+    }
+
+    private void SelectAllIterations()
+    {
+        foreach (var iteration in _iterations)
+        {
+            _iterationPaths.Add(iteration.Path);
+        }
+    }
+
+    private void ClearIterations() => _iterationPaths.Clear();
+
+    private async Task AddAsync()
+    {
+        if (_busy || string.IsNullOrWhiteSpace(_projectName))
+        {
+            return;
+        }
+
+        _busy = true;
+        _error = null;
+        try
+        {
+            var result = await Ado.AddProjectAsync(new AdoProjectInput
+            {
+                AdoProject = _projectName,
+                DisplayName = _projectName,
+                AssignedTo = string.IsNullOrWhiteSpace(_assignedTo) ? null : _assignedTo.Trim(),
+                IterationPaths = _iterationPaths.ToList(),
+                SkipClosed = _skipClosed,
+                AutoFetch = _autoFetch,
+            });
+
+            if (!result.Ok)
+            {
+                _error = result.Message;
+                return;
+            }
+
+            await OnAdded.InvokeAsync(result.ProjectId ?? string.Empty);
+        }
+        catch (Exception ex)
+        {
+            _error = $"添加失败：{ex.Message}";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private void Close() => _ = OnClose.InvokeAsync();
+}

@@ -1,0 +1,98 @@
+@inject AdoService Ado
+
+<Modal Title="@Project.DisplayName" Eyebrow="ADO 项目设置" SizeClass="modal-sm" OnClose="Close">
+    <ChildContent>
+        <dl class="detail-grid">
+            <div>
+                <dt>云端项目</dt>
+                <dd>@Project.AdoProject</dd>
+            </div>
+            <div>
+                <dt>指派人</dt>
+                <dd>@(string.IsNullOrWhiteSpace(Project.AssignedTo) ? "全部" : Project.AssignedTo)</dd>
+            </div>
+            <div>
+                <dt>迭代范围</dt>
+                <dd>@(Project.IterationPaths.Count == 0 ? "全部" : $"{Project.IterationPaths.Count} 个节点")</dd>
+            </div>
+            <div>
+                <dt>工作项</dt>
+                <dd>@Project.WorkItemCount 条</dd>
+            </div>
+            <div>
+                <dt>上次同步</dt>
+                <dd>@(Project.LastSyncAt is { } at ? at.ToLocalTime().ToString("yyyy-MM-dd HH:mm") : "—")</dd>
+            </div>
+        </dl>
+
+        <div class="toggle-row">
+            <span>后台自动获取</span>
+            <label class="toggle">
+                <input type="checkbox" checked="@_autoFetch" @onchange="e => _autoFetch = e.Value is true" />
+                <span class="toggle-track"></span>
+            </label>
+        </div>
+
+        @if (!string.IsNullOrWhiteSpace(Project.LastSyncMessage))
+        {
+            <p class="@(Project.LastSyncOk ? "settings-footnote" : "form-error")">@Project.LastSyncMessage</p>
+        }
+
+        @if (_confirmRemove)
+        {
+            <p class="form-error">再点一次「移除项目」会把本地缓存的这个 ADO 项目和它下面的工作项一起软删，7 天内可恢复。</p>
+        }
+    </ChildContent>
+    <Footer>
+        <button class="btn btn-ghost" @onclick="Close">关闭</button>
+        <button class="btn btn-ghost danger" @onclick="Remove">@(_confirmRemove ? "确认移除" : "移除项目")</button>
+        <button class="btn btn-primary" @onclick="Save" disabled="@_busy">@(_busy ? "保存中…" : "保存")</button>
+    </Footer>
+</Modal>
+
+@code {
+    [Parameter]
+    public required AdoProjectDto Project { get; set; }
+
+    [Parameter]
+    public EventCallback OnClose { get; set; }
+
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    private bool _autoFetch;
+    private bool _confirmRemove;
+    private bool _busy;
+
+    protected override void OnInitialized() => _autoFetch = Project.AutoFetch;
+
+    private void Save()
+    {
+        _busy = true;
+        try
+        {
+            Ado.SetProjectAutoFetch(Project.Id, _autoFetch);
+            _ = OnChanged.InvokeAsync();
+            _ = OnClose.InvokeAsync();
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private void Remove()
+    {
+        if (!_confirmRemove)
+        {
+            _confirmRemove = true;
+            return;
+        }
+
+        Ado.RemoveProject(Project.Id);
+        _ = OnChanged.InvokeAsync();
+        _ = OnClose.InvokeAsync();
+    }
+
+    private void Close() => _ = OnClose.InvokeAsync();
+}

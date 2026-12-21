@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Collections.Concurrent;
 using System.IO;
 using System.Net.Http;
 using System.Security.Cryptography;
@@ -119,6 +120,19 @@ internal static class Program
         // 后台把 Planner 的 sdemo.kb 链接登记到 KB；KB 未启动时自动跳过，稍后重试。
         using var kbRefSync = new KbRefSyncLoop(store, PlannerLog.Info);
 
+        // v0.11：ADO 独立目录 + 离线状态回写 + 项目自动获取；headless 也跑。
+        var http = new HttpClient { Timeout = TimeSpan.FromSeconds(60) };
+        var adoClient = new AdoClient(http);
+        var adoService = new AdoService(store, adoClient);
+        var cleanup = adoService.CleanupLegacyMirror();
+        if (cleanup.Projects > 0 || cleanup.Todos > 0)
+        {
+            PlannerLog.Info($"已软删旧 ADO 镜像：项目 {cleanup.Projects}、任务 {cleanup.Todos}");
+        }
+
+        using var adoLoop = new AdoAutoSyncLoop(adoService, PlannerLog.Info);
+        adoLoop.Start();
+
         HubServer? hub = null;
         try
         {
@@ -161,10 +175,10 @@ internal static class Program
         services.AddWpfBlazorWebView();
         services.AddSingleton(service);
         services.AddSingleton<PlannerUi>();
-        services.AddSingleton(new HttpClient { Timeout = TimeSpan.FromSeconds(15) });
+        services.AddSingleton(http);
         services.AddSingleton<HolidaySyncService>();
-        services.AddSingleton<AdoClient>();
-        services.AddSingleton<AdoImportService>();
+        services.AddSingleton(adoClient);
+        services.AddSingleton(adoService);
         services.AddSingleton<IPlatformFiles, DesktopPlatformFiles>();
         var lifecycle = new HostAppLifecycle();
         services.AddSingleton<IAppLifecycle>(lifecycle);
@@ -172,7 +186,7 @@ internal static class Program
         services.AddScoped<ThemeService>();
         using var provider = services.BuildServiceProvider();
 
-        return RunDesktop(server, service, provider, lifecycle, hub);
+        return RunDesktop(server, service, provider, lifecycle, hub, adoService);
     }
 
     private static int RunDesktop(
@@ -180,7 +194,8 @@ internal static class Program
         PlannerService service,
         IServiceProvider services,
         HostAppLifecycle lifecycle,
-        HubServer? hub)
+        HubServer? hub,
+        AdoService adoService)
     {
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
 
@@ -196,7 +211,11 @@ internal static class Program
         {
             Interval = TimeSpan.FromSeconds(30),
         };
-        reminders.Tick += (_, _) => PumpReminders(service);
+        reminders.Tick += (_, _) =>
+        {
+            PumpReminders(service);
+            PumpAdoNotices(adoService);
+        };
 
         void WireMain(MainWindow window)
         {
@@ -271,6 +290,7 @@ internal static class Program
         {
             reminders.Start();
             PumpReminders(service);
+            PumpAdoNotices(adoService);
 
             // 必须让 Application 的事件循环先启动，再让窗口承载 WebView2；
             // 提前 Show() 会触发 EnsureCoreWebView2Async 的时序异常。
@@ -339,6 +359,26 @@ internal static class Program
         catch (Exception ex)
         {
             PlannerLog.Error("提醒检查失败", ex);
+        }
+    }
+
+    private static void PumpAdoNotices(AdoService ado)
+    {
+        try
+        {
+            var notices = ado.CollectNotices();
+            if (notices.Count == 0)
+            {
+                return;
+            }
+
+            var batch = notices.Take(5).ToList();
+            ReminderToastWindow.ShowAdoNotices(batch);
+            ado.MarkNoticesNotified(batch);
+        }
+        catch (Exception ex)
+        {
+            PlannerLog.Error("ADO 失败提醒展示失败", ex);
         }
     }
 

@@ -608,6 +608,124 @@ public sealed class AdoClient(HttpClient http)
     }
 
     /// <summary>
+    /// 按云端原生状态名推状态。ADO 目录直接使用云端状态标准，不再做本地六状态映射。
+    /// </summary>
+    public async Task<AdoWorkItemSyncResultDto> UpdateWorkItemStateAsync(
+        string collectionUrl,
+        string pat,
+        long id,
+        string state,
+        int expectedRev,
+        CancellationToken ct = default)
+    {
+        var root = NormalizeCollection(collectionUrl);
+        if (root.Length == 0)
+        {
+            throw PlannerException.Validation("集合地址不能为空");
+        }
+
+        var url = $"{root}/_apis/wit/workitems/{id.ToString(CultureInfo.InvariantCulture)}?api-version={ApiVersion}";
+        var ops = new List<Dictionary<string, object?>>
+        {
+            PatchOp("test", "/rev", expectedRev),
+            PatchOp("replace", "/fields/System.State", state),
+        };
+
+        var (status, text) = await SendRawAsync(
+            HttpMethod.Patch, url, pat, ops, "application/json-patch+json", ct);
+
+        if (status is >= 200 and < 300)
+        {
+            var (rev, projectName) = ReadWriteResponse(text);
+            var itemUrl = string.IsNullOrWhiteSpace(projectName)
+                ? $"{root}/_workitems/edit/{id.ToString(CultureInfo.InvariantCulture)}"
+                : AdoMapper.WorkItemUrl(root, projectName, id);
+            return new AdoWorkItemSyncResultDto
+            {
+                Ok = true,
+                Message = $"已把状态「{state}」同步到 ADO #{id}（rev {rev}）。",
+                ExternalId = id.ToString(CultureInfo.InvariantCulture),
+                ExternalRev = rev,
+                ExternalUrl = itemUrl,
+                ChangedFields = ["状态"],
+            };
+        }
+
+        var detail = Snippet(text);
+        if (status == 409)
+        {
+            return new AdoWorkItemSyncResultDto
+            {
+                Ok = false,
+                Message = $"ADO 里的这条工作项刚刚又被改过（本地读到的 rev {expectedRev} 不是最新），请刷新后重试。",
+                ExternalId = id.ToString(CultureInfo.InvariantCulture),
+            };
+        }
+
+        if (status is 400 or 422)
+        {
+            return new AdoWorkItemSyncResultDto
+            {
+                Ok = false,
+                Message = $"ADO 不接受状态「{state}」：{detail}",
+                ExternalId = id.ToString(CultureInfo.InvariantCulture),
+            };
+        }
+
+        throw new PlannerException(
+            ErrorCodes.AdoUnavailable,
+            $"Azure DevOps 返回 HTTP {status}：{detail}",
+            HintFor(status));
+    }
+
+    /// <summary>读取某工作项类型允许的状态（云端为准）。</summary>
+    public async Task<AdoStateResultDto> FetchStatesAsync(
+        string collectionUrl,
+        string pat,
+        string project,
+        string workItemType,
+        CancellationToken ct = default)
+    {
+        var root = NormalizeCollection(collectionUrl);
+        if (root.Length == 0)
+        {
+            throw PlannerException.Validation("集合地址不能为空");
+        }
+
+        var url = $"{root}/{Uri.EscapeDataString(project)}/_apis/wit/workitemtypes/"
+                  + $"{Uri.EscapeDataString(workItemType)}/states?api-version={ApiVersion}";
+        using var doc = await SendAsync(HttpMethod.Get, url, pat, null, ct);
+        var states = new List<AdoStateDto>();
+        if (doc.RootElement.TryGetProperty("value", out var value) && value.ValueKind == JsonValueKind.Array)
+        {
+            var sort = 0;
+            foreach (var item in value.EnumerateArray())
+            {
+                var name = GetString(item, "name");
+                if (string.IsNullOrWhiteSpace(name))
+                {
+                    continue;
+                }
+
+                states.Add(new AdoStateDto
+                {
+                    Name = name,
+                    Category = GetString(item, "category"),
+                    Color = GetString(item, "color"),
+                    Sort = sort++,
+                });
+            }
+        }
+
+        return new AdoStateResultDto
+        {
+            Ok = true,
+            Message = $"已读取 {workItemType} 的 {states.Count} 个云端状态。",
+            States = states,
+        };
+    }
+
+    /// <summary>
     /// 用本地任务新建一条 ADO 工作项（「上传到云端」）。工作项类型与状态名都按候选列表试，
     /// 兼容中文流程模板；成功返回新工作项的 id / rev / 链接。
     /// </summary>
@@ -1054,6 +1172,9 @@ public sealed class AdoClient(HttpClient http)
 
     private static string? FieldString(JsonElement fields, string name) =>
         fields.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+
+    private static string? GetString(JsonElement obj, string name) =>
+        obj.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
 
     private static int? FieldInt(JsonElement fields, string name)
     {

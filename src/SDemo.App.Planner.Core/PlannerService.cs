@@ -28,6 +28,9 @@ public sealed partial class PlannerService
 
     public PlannerStore Store => _store;
 
+    internal static string? NullIfEmpty(string? value)
+        => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
     // ── 清单 ──────────────────────────────────────────────────────────────
 
     public IReadOnlyList<ListDto> GetLists() =>
@@ -95,6 +98,12 @@ public sealed partial class PlannerService
             DueBeforeUtc = PlannerMapper.ToUtc(query.DueBefore),
             DueAfterUtc = PlannerMapper.ToUtc(query.DueAfter),
             TagId = tagId,
+            Source = query.SourceFilter switch
+            {
+                TodoSourceFilter.Local => "local",
+                TodoSourceFilter.Ado => "ado",
+                _ => null,
+            },
             Keyword = query.Q?.Trim(),
             Sort = query.Sort switch
             {
@@ -285,7 +294,6 @@ public sealed partial class PlannerService
             RequestId = context.RequestId,
         }]);
         RaiseChanged();
-
         return new TodoWriteResult(MapTodos([updated]).First(), warnings);
     }
 
@@ -350,7 +358,6 @@ public sealed partial class PlannerService
             Reason = $"状态改为 {newStatus}",
         }]);
         RaiseChanged();
-
         return new TodoWriteResult(MapTodos([updated]).First(), []);
     }
 
@@ -419,7 +426,6 @@ public sealed partial class PlannerService
             RequestId = context.RequestId,
         }]);
         RaiseChanged();
-
         return new TodoWriteResult(MapTodos([updated]).First(), []);
     }
 
@@ -1642,6 +1648,22 @@ public sealed partial class PlannerService
         Source = row.Source,
         SourceSessionId = row.SourceSessionId,
         SourceExcerpt = row.SourceExcerpt,
+        ExternalSource = row.ExternalSource,
+        ExternalId = row.ExternalId,
+        ExternalRev = row.ExternalRev,
+        ExternalUrl = row.ExternalUrl,
+        ExternalState = row.ExternalState,
+        ExternalAssignedTo = row.ExternalAssignedTo,
+        ExternalIterationPath = row.ExternalIterationPath,
+        ExternalPriority = row.ExternalPriority,
+        ExternalChangedAt = row.ExternalChangedAt,
+        ExternalSnapshot = row.ExternalSnapshot,
+        AdoSyncState = row.AdoSyncState,
+        AdoSyncError = row.AdoSyncError,
+        AdoPendingStatus = row.AdoPendingStatus,
+        AdoSyncAttempts = row.AdoSyncAttempts,
+        AdoNextRetryAt = row.AdoNextRetryAt,
+        AdoLastSyncedAt = row.AdoLastSyncedAt,
         CreatedAt = row.CreatedAt,
         UpdatedAt = row.UpdatedAt,
         DeletedAt = row.DeletedAt,

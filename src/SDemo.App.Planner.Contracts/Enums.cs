@@ -30,6 +30,20 @@ public enum TodoStatus
     Canceled = 5,
 }
 
+/// <summary>任务来源筛选：全部 / 本地 / ADO。</summary>
+[JsonConverter(typeof(JsonStringEnumConverter<TodoSourceFilter>))]
+public enum TodoSourceFilter
+{
+    [JsonStringEnumMemberName("all")]
+    All = 0,
+
+    [JsonStringEnumMemberName("local")]
+    Local = 1,
+
+    [JsonStringEnumMemberName("ado")]
+    Ado = 2,
+}
+
 /// <summary>工作项列表的排序方式。默认按截止时间，UI 可切到优先级。</summary>
 [JsonConverter(typeof(JsonStringEnumConverter<TodoSort>))]
 public enum TodoSort

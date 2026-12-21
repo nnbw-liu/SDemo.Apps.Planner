@@ -155,6 +155,9 @@ public sealed record TodoFilter
 
     public string? TagId { get; init; }
 
+    /// <summary>来源：null/空=全部，local=本地，ado=有外部来源。</summary>
+    public string? Source { get; init; }
+
     public string? Keyword { get; init; }
 
     /// <summary>due / priority / updated / created。</summary>
@@ -177,3 +180,7 @@ public sealed record StatsRaw(
     IReadOnlyList<(string? ListId, string? ListName, int OpenCount)> ByList);
 
 public sealed record TodoTitleRow(string Id, string Title, string? Notes);
+
+public readonly record struct AdoSnapshotApplyResult(int Created, int Updated, int Unchanged);
+
+public readonly record struct LegacyAdoCleanupResult(int Projects, int Todos);
