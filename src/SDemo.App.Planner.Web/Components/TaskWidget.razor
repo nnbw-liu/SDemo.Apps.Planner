@@ -1,139 +1,346 @@
 @inherits PlannerPageBase
-@* 桌面任务组件：只列未完成任务，默认「优先级 → 截止时间」，可按项目 / 迭代 / 小迭代筛选。
+@inject AdoService AdoApi
+@* 桌面任务组件：本地任务 + ADO 云端工作项（可打开详情写回云端）。
+   本地默认「优先级 → 截止时间」，可按项目 / 迭代筛选；
+   ADO 按项目 / 迭代 / 类型筛选，状态以云端为准，连不上标记断开连接。
    显示条数由宿主组件设置经入口查询串 ?rows=N 传入（WidgetTasks.razor），默认 10 条。 *@
 
 <section class="task-widget">
     <header class="tw-head">
         <div class="tw-heading">
-            <span class="eyebrow">任务</span>
-            <h3>@ItemsText<small>项未完成</small></h3>
+            <span class="eyebrow">@(_source == TaskSource.Ado ? "ADO 云端 · 可写回" : "任务")</span>
+            <h3>@ItemsText<small>@(_source == TaskSource.Ado ? "条云端工作项" : "项未完成")</small></h3>
         </div>
         <div class="tw-head-actions">
-            <button type="button" class="icon-btn" title="新建任务" @onclick="NewTask">
-                <Icon Name="plus" Size="15" />
-            </button>
-            <button type="button" class="icon-btn" title="刷新" @onclick="Reload">
+            @if (_source == TaskSource.Local)
+            {
+                <button type="button" class="icon-btn" title="新建任务" @onclick="NewTask">
+                    <Icon Name="plus" Size="15" />
+                </button>
+            }
+            <button type="button" class="icon-btn"
+                    title="@(_source == TaskSource.Ado ? "刷新云端" : "刷新")"
+                    disabled="@_busy"
+                    @onclick="RefreshAsync">
                 <Icon Name="repeat" Size="14" />
             </button>
         </div>
     </header>
 
-    <div class="tw-filters">
-        <SelectBox TValue="string"
-                   Compact="true"
-                   Class="tw-filter"
-                   Value="_projectId ?? string.Empty"
-                   ValueChanged="OnProjectChanged"
-                   Options="ProjectOptions"
-                   Placeholder="全部项目" />
-
-        <SelectBox TValue="string"
-                   Compact="true"
-                   Class="tw-filter"
-                   Value="_iterationId ?? string.Empty"
-                   ValueChanged="OnIterationChanged"
-                   Options="IterationOptions"
-                   Disabled="_projectId is null"
-                   Placeholder="先选项目" />
-    </div>
-
-    <div class="tw-sort">
-        <span class="tw-sort-label">排序</span>
-        <SelectBox TValue="TodoSort"
-                   Compact="true"
-                   Class="tw-sortbox"
-                   Value="_sort"
-                   ValueChanged="SetSort"
-                   Options="SortOptions" />
-        @if (_projectId is not null || _iterationId is not null)
-        {
-            <button type="button" class="tw-clear" @onclick="ResetFilters">清除筛选</button>
-        }
-    </div>
-
-    @if (_todos.Count == 0)
+    @if (_showAdo)
     {
-        <div class="tw-empty">
-            <span class="empty-emoji">✅</span>
-            <strong>没有未完成的任务</strong>
-            <p>@(_projectId is null && _iterationId is null ? "现在是空的。双击任务可以看详情，也可以从右上角新建一条。" : "当前筛选下没有未完成任务。")</p>
+        <div class="tw-sources" role="tablist">
+            <button type="button" role="tab" aria-selected="@(_source == TaskSource.Local)"
+                    class="tw-source @(_source == TaskSource.Local ? "active" : "")"
+                    @onclick="() => SetSource(TaskSource.Local)">
+                本地任务
+            </button>
+            <button type="button" role="tab" aria-selected="@(_source == TaskSource.Ado)"
+                    class="tw-source @(_source == TaskSource.Ado ? "active" : "")"
+                    @onclick="() => SetSource(TaskSource.Ado)">
+                ADO 云端
+            </button>
+        </div>
+    }
+
+    @if (_source == TaskSource.Local)
+    {
+        <div class="tw-filters">
+            <SelectBox TValue="string"
+                       Compact="true"
+                       Class="tw-filter"
+                       Value="@(_projectId ?? string.Empty)"
+                       ValueChanged="OnProjectChanged"
+                       Options="ProjectOptions"
+                       Placeholder="全部项目" />
+
+            <SelectBox TValue="string"
+                       Compact="true"
+                       Class="tw-filter"
+                       Value="@(_iterationId ?? string.Empty)"
+                       ValueChanged="OnIterationChanged"
+                       Options="IterationOptions"
+                       Disabled="@(_projectId is null)"
+                       Placeholder="先选项目" />
+        </div>
+
+        <div class="tw-sort">
+            <span class="tw-sort-label">排序</span>
+            <SelectBox TValue="TodoSort"
+                       Compact="true"
+                       Class="tw-sortbox"
+                       Value="_sort"
+                       ValueChanged="SetSort"
+                       Options="SortOptions" />
             @if (_projectId is not null || _iterationId is not null)
             {
-                <button type="button" class="btn btn-ghost btn-sm" @onclick="ResetFilters">清除筛选</button>
+                <button type="button" class="tw-clear" @onclick="ResetFilters">清除筛选</button>
             }
         </div>
+
+        @if (_todos.Count == 0)
+        {
+            <div class="tw-empty">
+                <span class="empty-emoji">✅</span>
+                <strong>没有未完成的任务</strong>
+                <p>@(_projectId is null && _iterationId is null ? "现在是空的。双击任务可以看详情，也可以从右上角新建一条。" : "当前筛选下没有未完成任务。")</p>
+                @if (_projectId is not null || _iterationId is not null)
+                {
+                    <button type="button" class="btn btn-ghost btn-sm" @onclick="ResetFilters">清除筛选</button>
+                }
+            </div>
+        }
+        else
+        {
+            @* data-fit-ignore：告诉宿主「这层是滚动容器，别把它当成内容溢出自动缩放整页」。 *@
+            <div class="tw-list" data-fit-ignore>
+                @foreach (var todo in _todos)
+                {
+                    <article class="tw-task @(DueClass(todo) == "overdue" ? "is-overdue" : "")"
+                             title="双击查看详情"
+                             @ondblclick="() => OpenDetail(todo)">
+                        <button type="button" class="tw-check" title="完成任务" @onclick:stopPropagation="true" @ondblclick:stopPropagation="true" @onclick="() => Complete(todo)">
+                            <Icon Name="check" Size="13" />
+                        </button>
+
+                        <div class="tw-main">
+                            <div class="tw-title-line">
+                                <span class="tw-state-dot @StatusDotClass(todo.Status)" title="@StatusLabel(todo.Status)"></span>
+                                @if (todo.Kind != WorkItemKind.Task)
+                                {
+                                    <span class="kind @KindClass(todo.Kind)">@KindLabel(todo.Kind)</span>
+                                }
+                                <span class="tw-title">@todo.Title</span>
+                                @if (todo.Priority == 1)
+                                {
+                                    <span class="priority-high" title="高优先级"><Icon Name="flame" Size="12" /></span>
+                                }
+                            </div>
+                            <div class="tw-meta">
+                                @if (_projectId is null && todo.ProjectName is not null)
+                                {
+                                    <span class="meta-item">
+                                        <span class="project-dot" style="--dot:@(todo.ProjectColor ?? "#4C8DFF")"></span>
+                                        @todo.ProjectName
+                                    </span>
+                                }
+                                @if (todo.IterationName is not null)
+                                {
+                                    <span class="meta-item">@todo.IterationName</span>
+                                }
+                                <span class="tw-due @DueClass(todo)" title="@DueTitle(todo)">
+                                    <Icon Name="clock" Size="12" />
+                                    @DueText(todo)
+                                </span>
+                            </div>
+                        </div>
+
+                        <div class="tw-tail" @onclick:stopPropagation="true" @ondblclick:stopPropagation="true">
+                            <button type="button" class="tw-action" title="延期" @onclick="() => Postpone(todo)">
+                                <Icon Name="clock" Size="14" />
+                            </button>
+                            <button type="button" class="tw-action" title="查看详情" @onclick="() => OpenDetail(todo)">
+                                <Icon Name="chevron-right" Size="14" />
+                            </button>
+                        </div>
+                    </article>
+                }
+
+                @if (_hasMore || _todos.Count >= PlannerConstants.MaxListLimit)
+                {
+                    <p class="tw-more">@MoreText</p>
+                }
+            </div>
+        }
     }
     else
     {
-        @* data-fit-ignore：告诉宿主「这层是滚动容器，别把它当成内容溢出自动缩放整页」。 *@
-        <div class="tw-list" data-fit-ignore>
-            @foreach (var todo in _todos)
+        @if (_adoProjects.Count > 0)
+        {
+            <div class="tw-ado-conn @(AllAdoConnected ? "is-connected" : "is-disconnected")"
+                 title="@(AllAdoConnected ? "ADO 云端已连接，自动刷新保持状态一致" : DisconnectedAdoMessage)">
+                @if (AllAdoConnected)
+                {
+                    <span class="ado-conn-pill is-connected">已连接</span>
+                    <span class="tw-ado-conn-text">自动刷新 · 可在详情改状态 / 说明 / 上传附件</span>
+                }
+                else
+                {
+                    <span class="ado-conn-pill is-disconnected">断开连接</span>
+                    <span class="tw-ado-conn-text">@DisconnectedAdoMessage</span>
+                }
+            </div>
+        }
+
+        <div class="tw-filters is-ado">
+            <SelectBox TValue="string"
+                       Compact="true"
+                       Class="tw-filter"
+                       Value="@(_adoProjectId ?? string.Empty)"
+                       ValueChanged="OnAdoProjectChanged"
+                       Options="AdoProjectOptions"
+                       Placeholder="全部 ADO 项目" />
+
+            <SelectBox TValue="string"
+                       Compact="true"
+                       Class="tw-filter"
+                       Value="@(_adoIterationPath ?? string.Empty)"
+                       ValueChanged="OnAdoIterationChanged"
+                       Options="AdoIterationOptions"
+                       Disabled="@(_adoProjectId is null)"
+                       Placeholder="先选项目" />
+
+            <SelectBox TValue="string"
+                       Compact="true"
+                       Class="tw-filter"
+                       Value="@(_adoType ?? string.Empty)"
+                       ValueChanged="OnAdoTypeChanged"
+                       Options="AdoTypeOptions"
+                       Placeholder="全部类型" />
+        </div>
+
+        <div class="tw-sort">
+            <span class="tw-sort-label">排序</span>
+            <SelectBox TValue="AdoSort"
+                       Compact="true"
+                       Class="tw-sortbox"
+                       Value="_adoSort"
+                       ValueChanged="SetAdoSort"
+                       Options="AdoSortOptions" />
+            @if (_adoProjectId is not null || _adoIterationPath is not null || _adoType is not null)
             {
-                <article class="tw-task @(DueClass(todo) == "overdue" ? "is-overdue" : "")"
-                         title="双击查看详情"
-                         @ondblclick="() => OpenDetail(todo)">
-                    <button type="button" class="tw-check" title="完成任务" @onclick:stopPropagation="true" @ondblclick:stopPropagation="true" @onclick="() => Complete(todo)">
-                        <Icon Name="check" Size="13" />
-                    </button>
-
-                    <div class="tw-main">
-                        <div class="tw-title-line">
-                            <span class="tw-state-dot @StatusDotClass(todo.Status)" title="@StatusLabel(todo.Status)"></span>
-                            @if (todo.Kind != WorkItemKind.Task)
-                            {
-                                <span class="kind @KindClass(todo.Kind)">@KindLabel(todo.Kind)</span>
-                            }
-                            <span class="tw-title">@todo.Title</span>
-                            @if (todo.Priority == 1)
-                            {
-                                <span class="priority-high" title="高优先级"><Icon Name="flame" Size="12" /></span>
-                            }
-                        </div>
-                        <div class="tw-meta">
-                            @if (_projectId is null && todo.ProjectName is not null)
-                            {
-                                <span class="meta-item">
-                                    <span class="project-dot" style="--dot:@(todo.ProjectColor ?? "#4C8DFF")"></span>
-                                    @todo.ProjectName
-                                </span>
-                            }
-                            @if (todo.IterationName is not null)
-                            {
-                                <span class="meta-item">@todo.IterationName</span>
-                            }
-                            <span class="tw-due @DueClass(todo)" title="@DueTitle(todo)">
-                                <Icon Name="clock" Size="12" />
-                                @DueText(todo)
-                            </span>
-                        </div>
-                    </div>
-
-                    <div class="tw-tail" @onclick:stopPropagation="true" @ondblclick:stopPropagation="true">
-                        <button type="button" class="tw-action" title="延期" @onclick="() => Postpone(todo)">
-                            <Icon Name="clock" Size="14" />
-                        </button>
-                        <button type="button" class="tw-action" title="查看详情" @onclick="() => OpenDetail(todo)">
-                            <Icon Name="chevron-right" Size="14" />
-                        </button>
-                    </div>
-                </article>
-            }
-
-            @if (_hasMore || _todos.Count >= PlannerConstants.MaxListLimit)
-            {
-                <p class="tw-more">@MoreText</p>
+                <button type="button" class="tw-clear" @onclick="ResetAdoFilters">清除筛选</button>
             }
         </div>
+
+        @if (_adoProjects.Count == 0)
+        {
+            <div class="tw-empty">
+                <span class="empty-emoji">☁️</span>
+                <strong>还没有 ADO 项目</strong>
+                <p>在事序主窗口的「ADO 云端」页添加项目后，这里会显示迭代、任务与 Bug。</p>
+            </div>
+        }
+        else if (_adoRows.Count == 0)
+        {
+            <div class="tw-empty">
+                <span class="empty-emoji">☁️</span>
+                <strong>当前筛选下没有云端工作项</strong>
+                <p>可以切换项目、迭代或类型，或点右上角刷新从云端重新获取。</p>
+                @if (_adoProjectId is not null || _adoIterationPath is not null || _adoType is not null)
+                {
+                    <button type="button" class="btn btn-ghost btn-sm" @onclick="ResetAdoFilters">清除筛选</button>
+                }
+            </div>
+        }
+        else
+        {
+            <div class="tw-list" data-fit-ignore>
+                @foreach (var row in _adoRows)
+                {
+                    var current = row;
+                    <article class="tw-task tw-ado-task @AdoRowClass(current.Item.State)"
+                             @key="@(current.Item.Id ?? current.Item.ExternalId)"
+                             title="双击查看 / 编辑云端详情"
+                             @ondblclick="() => OpenAdoItem(current)">
+                        <span class="tw-ado-state @AdoStateClass(current.Item.State)" title="云端状态：@current.Item.State">
+                            <span class="tw-state-dot @AdoStateDotClass(current.Item.State)"></span>
+                            <span>@current.Item.State</span>
+                        </span>
+
+                        <div class="tw-main">
+                            <div class="tw-title-line">
+                                @if (!IsPlainTask(current.Item.Type))
+                                {
+                                    <span class="kind @AdoKindClass(current.Item.Type)">@AdoKindLabel(current.Item.Type)</span>
+                                }
+                                <span class="tw-title">@current.Item.Title</span>
+                                @if (current.Item.AdoPriority == 1)
+                                {
+                                    <span class="priority-high" title="高优先级"><Icon Name="flame" Size="12" /></span>
+                                }
+                            </div>
+                            <div class="tw-meta">
+                                @if (_adoProjectId is null)
+                                {
+                                    <span class="meta-item">
+                                        <span class="project-dot" style="--dot:#4C8DFF"></span>
+                                        @current.Project.DisplayName
+                                    </span>
+                                }
+                                <span class="meta-item">#@current.Item.ExternalId</span>
+                                @if (!string.IsNullOrWhiteSpace(current.Item.AssignedTo))
+                                {
+                                    <span class="meta-item">@current.Item.AssignedTo</span>
+                                }
+                                @if (AdoRowIterationName(current) is { } iterationName)
+                                {
+                                    <span class="meta-item">@iterationName</span>
+                                }
+                                @if (current.Item.ChangedAt is { } changed)
+                                {
+                                    <span class="meta-item">@changed.ToLocalTime().ToString("MM-dd HH:mm")</span>
+                                }
+                            </div>
+                        </div>
+
+                        <div class="tw-tail" @onclick:stopPropagation="true" @ondblclick:stopPropagation="true">
+                            @if (current.Item.AdoPriority is { } priority)
+                            {
+                                <span class="tw-ado-priority" title="云端优先级">P@priority</span>
+                            }
+                            <button type="button" class="tw-action" title="查看 / 编辑云端详情" @onclick="() => OpenAdoItem(current)">
+                                <Icon Name="chevron-right" Size="14" />
+                            </button>
+                        </div>
+                    </article>
+                }
+
+                @if (_hasMoreAdo)
+                {
+                    <p class="tw-more">@AdoMoreText</p>
+                }
+            </div>
+        }
     }
 </section>
 
+@if (_adoViewing is not null && _adoViewingProject is not null)
+{
+    <AdoWorkItemDialog WorkItem="@_adoViewing"
+                       Project="@_adoViewingProject"
+                       OnClose="CloseAdoItem"
+                       OnChanged="OnAdoItemChanged" />
+}
+
 @code {
     private const string NoIteration = "__none__";
+    private const string UnassignedAdoIteration = "__unassigned__";
+
+    private enum TaskSource
+    {
+        Local,
+        Ado,
+    }
+
+    private enum AdoSort
+    {
+        Priority,
+        Changed,
+        Title,
+    }
 
     /// <summary>显示条数；由宿主组件设置经 ?rows=N 下发，缺省 10，夹在 1..50。</summary>
     [Parameter]
     public int Rows { get; set; } = PlannerConstants.WidgetTaskRowsDefault;
 
+    private TaskSource _source = TaskSource.Local;
+    private bool _showAdo;
+    private bool _busy;
+    private bool _disposed;
+    private bool _adoReloadQueued;
+
+    // 本地任务状态
     private string? _projectId;
     private string? _iterationId;
     private TodoSort _sort = TodoSort.Priority;
@@ -144,6 +351,19 @@
     private bool _loaded;
     private int _rowLimit = PlannerConstants.WidgetTaskRowsDefault;
 
+    // ADO 云端工作项状态（缓存显示，云端写入成功后才更新）
+    private string? _adoProjectId;
+    private string? _adoIterationPath;
+    private string? _adoType;
+    private AdoSort _adoSort = AdoSort.Priority;
+    private IReadOnlyList<AdoProjectDto> _adoProjects = [];
+    private IReadOnlyList<AdoIterationDto> _adoIterations = [];
+    private IReadOnlyList<string> _adoTypes = [];
+    private IReadOnlyList<AdoRow> _adoRows = [];
+    private bool _hasMoreAdo;
+    private AdoWorkItemDto? _adoViewing;
+    private AdoProjectDto? _adoViewingProject;
+
     /// <summary>实际显示条数：开启设置后由宿主传入，越界时夹紧而不是报错。</summary>
     private int RowLimit => Math.Clamp(
         Rows,
@@ -153,11 +373,15 @@
     /// <summary>多取一条用来判断「还有更多」，同时不超过契约上限。</summary>
     private int FetchLimit => Math.Min(RowLimit + 1, PlannerConstants.MaxListLimit);
 
-    private string ItemsText => _hasMore ? $"{_todos.Count}+" : _todos.Count.ToString(CultureInfo.InvariantCulture);
+    private string ItemsText => _source == TaskSource.Ado
+        ? _hasMoreAdo ? $"{_adoRows.Count}+" : _adoRows.Count.ToString(CultureInfo.InvariantCulture)
+        : _hasMore ? $"{_todos.Count}+" : _todos.Count.ToString(CultureInfo.InvariantCulture);
 
     private string MoreText => _hasMore
         ? $"只显示前 {_todos.Count} 条，可在组件设置里调大显示条数。"
         : $"最多显示 {PlannerConstants.MaxListLimit} 条，选项目或迭代可以缩小范围。";
+
+    private string AdoMoreText => $"只显示前 {_adoRows.Count} 条，可在组件设置里调大显示条数或筛选项目 / 迭代。";
 
     private static readonly IReadOnlyList<SelectOption<TodoSort>> SortOptions =
     [
@@ -165,6 +389,13 @@
         new(TodoSort.Due, "截止时间"),
         new(TodoSort.Updated, "最近更新"),
         new(TodoSort.Created, "创建时间"),
+    ];
+
+    private static readonly IReadOnlyList<SelectOption<AdoSort>> AdoSortOptions =
+    [
+        new(AdoSort.Priority, "优先级 · 变更"),
+        new(AdoSort.Changed, "最后变更"),
+        new(AdoSort.Title, "标题"),
     ];
 
     private IReadOnlyList<SelectOption<string>> ProjectOptions =>
@@ -175,6 +406,72 @@
             .ThenBy(p => p.Name)
             .Select(p => new SelectOption<string>(p.Id, p.Name)),
     ];
+
+    private IReadOnlyList<SelectOption<string>> AdoProjectOptions =>
+    [
+        new(string.Empty, "全部 ADO 项目"),
+        .. _adoProjects.Select(p => new SelectOption<string>(p.Id, p.DisplayName)),
+    ];
+
+    private IReadOnlyList<AdoIterationDto> SelectableAdoIterations =>
+        _adoIterations.Where(i => !string.IsNullOrWhiteSpace(i.ParentPath)).ToList();
+
+    private IReadOnlyList<SelectOption<string>> AdoIterationOptions
+    {
+        get
+        {
+            if (_adoProjectId is null)
+            {
+                return [new(string.Empty, "全部迭代")];
+            }
+
+            return
+            [
+                new(string.Empty, "全部迭代"),
+                .. SelectableAdoIterations.Select(i => new SelectOption<string>(i.Path, AdoIterationDisplayName(i))),
+                new(UnassignedAdoIteration, "未归入迭代"),
+            ];
+        }
+    }
+
+    private IReadOnlyList<SelectOption<string>> AdoTypeOptions =>
+    [
+        new(string.Empty, "全部类型"),
+        .. _adoTypes.Select(t => new SelectOption<string>(t, AdoKindLabel(t))),
+    ];
+
+    private bool ConnectionReady
+    {
+        get
+        {
+            var connection = AdoApi.GetConnection();
+            return connection.Enabled
+                   && !string.IsNullOrWhiteSpace(connection.CollectionUrl)
+                   && connection.HasPat;
+        }
+    }
+
+    private IReadOnlyList<AdoProjectDto> SelectedAdoProjects =>
+        _adoProjects.Where(p => _adoProjectId is null || p.Id == _adoProjectId).ToList();
+
+    private bool AllAdoConnected =>
+        ConnectionReady && SelectedAdoProjects.Count > 0 && SelectedAdoProjects.All(p => p.IsConnected);
+
+    private string DisconnectedAdoMessage
+    {
+        get
+        {
+            if (!ConnectionReady)
+            {
+                return "Azure DevOps 未启用或连接未配置完整";
+            }
+
+            var down = SelectedAdoProjects.FirstOrDefault(p => !p.IsConnected);
+            return down is not null && !string.IsNullOrWhiteSpace(down.LastSyncMessage)
+                ? down.LastSyncMessage!
+                : "连不上 Azure DevOps，显示最近一次云端缓存";
+        }
+    }
 
     /// <summary>大迭代列出自身和子迭代；未挂迭代的任务单独成项。</summary>
     private IReadOnlyList<SelectOption<string>> IterationOptions
@@ -219,6 +516,12 @@
         }
     }
 
+    protected override void OnInitialized()
+    {
+        base.OnInitialized();
+        AdoApi.Changed += OnAdoChanged;
+    }
+
     protected override void OnParametersSet()
     {
         // 首次由 OnInitialized 的 Reload 取数；只有宿主改了条数才重新查询。
@@ -230,7 +533,27 @@
 
     protected override void Reload()
     {
+        _showAdo = AdoApi.GetConnection().Enabled;
+        if (!_showAdo && _source == TaskSource.Ado)
+        {
+            _source = TaskSource.Local;
+        }
+
         _rowLimit = RowLimit;
+        if (_source == TaskSource.Ado)
+        {
+            ReloadAdo();
+        }
+        else
+        {
+            ReloadLocal();
+        }
+
+        _loaded = true;
+    }
+
+    private void ReloadLocal()
+    {
         _projects = Service.ListProjects();
         _iterations = Service.ListIterations();
 
@@ -255,8 +578,113 @@
         var loaded = LoadTodos();
         _hasMore = loaded.Count > _rowLimit;
         _todos = _hasMore ? loaded.Take(_rowLimit).ToList() : loaded;
-        _loaded = true;
     }
+
+    private void ReloadAdo()
+    {
+        _adoProjects = AdoApi.ListProjects();
+        if (_adoProjectId is not null && _adoProjects.All(p => p.Id != _adoProjectId))
+        {
+            _adoProjectId = null;
+            _adoIterationPath = null;
+            _adoType = null;
+        }
+
+        _adoIterations = _adoProjectId is null ? [] : AdoApi.GetIterations(_adoProjectId);
+        if (_adoIterationPath is not null
+            && _adoIterationPath != UnassignedAdoIteration
+            && SelectableAdoIterations.All(i => !string.Equals(i.Path, _adoIterationPath, StringComparison.OrdinalIgnoreCase)))
+        {
+            _adoIterationPath = null;
+        }
+
+        var allRows = new List<AdoRow>();
+        var stateCache = new Dictionary<string, IReadOnlyList<AdoStateDto>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var project in SelectedAdoProjects)
+        {
+            var projectIterations = _adoProjectId == project.Id
+                ? _adoIterations
+                : AdoApi.GetIterations(project.Id);
+            var items = AdoApi.QueryWorkItems(new AdoWorkItemQuery
+            {
+                ProjectId = project.Id,
+                Limit = 500,
+            });
+
+            foreach (var item in items)
+            {
+                if (IsTerminalAdoItem(project.Id, item, stateCache))
+                {
+                    continue;
+                }
+
+                allRows.Add(new AdoRow(project, item, FindIteration(item, projectIterations)));
+            }
+        }
+
+        _adoTypes = allRows
+            .Select(r => r.Item.Type)
+            .Where(t => !string.IsNullOrWhiteSpace(t))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(t => t, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (_adoType is not null && !_adoTypes.Contains(_adoType, StringComparer.OrdinalIgnoreCase))
+        {
+            _adoType = null;
+        }
+
+        IEnumerable<AdoRow> filtered = allRows;
+        if (_adoIterationPath is not null)
+        {
+            filtered = _adoIterationPath == UnassignedAdoIteration
+                ? filtered.Where(r => r.Iteration is null)
+                : filtered.Where(r => AdoMapper.IterationMatches([_adoIterationPath], r.Item.IterationPath));
+        }
+
+        if (_adoType is not null)
+        {
+            filtered = filtered.Where(r => string.Equals(r.Item.Type, _adoType, StringComparison.OrdinalIgnoreCase));
+        }
+
+        var sorted = SortAdo(filtered).ToList();
+        _hasMoreAdo = sorted.Count > _rowLimit;
+        _adoRows = _hasMoreAdo ? sorted.Take(_rowLimit).ToList() : sorted;
+    }
+
+    private bool IsTerminalAdoItem(
+        string projectId,
+        AdoWorkItemDto item,
+        Dictionary<string, IReadOnlyList<AdoStateDto>> cache)
+    {
+        var key = projectId + "\u001f" + item.Type;
+        if (!cache.TryGetValue(key, out var states))
+        {
+            states = AdoApi.GetStates(projectId, item.Type);
+            cache[key] = states;
+        }
+
+        var category = states.FirstOrDefault(s => string.Equals(s.Name, item.State, StringComparison.OrdinalIgnoreCase))?.Category;
+        if (category is "Completed" or "Removed")
+        {
+            return true;
+        }
+
+        return item.State is "已关闭" or "Closed" or "Done" or "Completed" or "已删除" or "Removed" or "Canceled" or "已取消";
+    }
+
+    private IEnumerable<AdoRow> SortAdo(IEnumerable<AdoRow> items) => _adoSort switch
+    {
+        AdoSort.Changed => items
+            .OrderByDescending(r => r.Item.ChangedAt ?? r.Item.LastFetchedAt ?? DateTimeOffset.MinValue)
+            .ThenByDescending(r => r.Item.ExternalId, StringComparer.Ordinal),
+        AdoSort.Title => items
+            .OrderBy(r => r.Item.Title, StringComparer.CurrentCultureIgnoreCase)
+            .ThenByDescending(r => r.Item.ExternalId, StringComparer.Ordinal),
+        _ => items
+            .OrderBy(r => r.Item.AdoPriority is null ? 5 : r.Item.AdoPriority)
+            .ThenByDescending(r => r.Item.ChangedAt ?? r.Item.LastFetchedAt ?? DateTimeOffset.MinValue)
+            .ThenByDescending(r => r.Item.ExternalId, StringComparer.Ordinal),
+    };
 
     private IReadOnlyList<TodoDto> LoadTodos()
     {
@@ -327,6 +755,17 @@
             .ThenByDescending(t => t.UpdatedAt),
     };
 
+    private void SetSource(TaskSource source)
+    {
+        if (_source == source)
+        {
+            return;
+        }
+
+        _source = source;
+        Reload();
+    }
+
     private void OnProjectChanged(string value)
     {
         _projectId = string.IsNullOrEmpty(value) ? null : value;
@@ -353,6 +792,83 @@
         Reload();
     }
 
+    private void OnAdoProjectChanged(string value)
+    {
+        _adoProjectId = string.IsNullOrEmpty(value) ? null : value;
+        _adoIterationPath = null;
+        _adoType = null;
+        Reload();
+    }
+
+    private void OnAdoIterationChanged(string value)
+    {
+        _adoIterationPath = string.IsNullOrEmpty(value) ? null : value;
+        Reload();
+    }
+
+    private void OnAdoTypeChanged(string value)
+    {
+        _adoType = string.IsNullOrEmpty(value) ? null : value;
+        Reload();
+    }
+
+    private void SetAdoSort(AdoSort sort)
+    {
+        _adoSort = sort;
+        Reload();
+    }
+
+    private void ResetAdoFilters()
+    {
+        _adoProjectId = null;
+        _adoIterationPath = null;
+        _adoType = null;
+        Reload();
+    }
+
+    private async Task RefreshAsync()
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        if (_source == TaskSource.Local)
+        {
+            Reload();
+            return;
+        }
+
+        _busy = true;
+        try
+        {
+            Reload();
+            foreach (var project in SelectedAdoProjects)
+            {
+                if (project.IsConnected && project.LastSyncAt is { } synced
+                    && DateTimeOffset.UtcNow - synced < TimeSpan.FromSeconds(5))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    await AdoApi.SyncProjectAsync(project.Id, notifyFailure: false, notifyUpdates: false);
+                }
+                catch
+                {
+                    // 失败会由 SyncProjectAsync 标记「断开连接」，这里只保证按钮恢复可用。
+                }
+            }
+        }
+        finally
+        {
+            _busy = false;
+            Reload();
+            StateHasChanged();
+        }
+    }
+
     private void NewTask() => Ui.OpenTask(
         projectId: _projectId,
         iterationId: _iterationId is null or NoIteration ? null : _iterationId);
@@ -362,6 +878,156 @@
     private void Complete(TodoDto todo) => Ui.OpenComplete(todo);
 
     private void Postpone(TodoDto todo) => Ui.OpenPostpone(todo);
+
+    private void OpenAdoItem(AdoRow row)
+    {
+        _adoViewing = row.Item;
+        _adoViewingProject = row.Project;
+    }
+
+    private void CloseAdoItem()
+    {
+        _adoViewing = null;
+        _adoViewingProject = null;
+    }
+
+    private void OnAdoItemChanged()
+    {
+        Reload();
+        if (_adoViewing is { } current)
+        {
+            _adoViewing = AdoApi.GetWorkItem(current.Id ?? string.Empty) ?? current;
+        }
+
+        if (_adoViewingProject is { } project)
+        {
+            _adoViewingProject = AdoApi.GetProject(project.Id) ?? project;
+        }
+    }
+
+    private void OnAdoChanged(object? sender, EventArgs e)
+    {
+        if (_disposed || _adoReloadQueued)
+        {
+            return;
+        }
+
+        _adoReloadQueued = true;
+        _ = InvokeAsync(async () =>
+        {
+            try
+            {
+                await Task.Delay(150);
+                if (_disposed)
+                {
+                    return;
+                }
+
+                Reload();
+                StateHasChanged();
+            }
+            finally
+            {
+                _adoReloadQueued = false;
+            }
+        });
+    }
+
+    public override void Dispose()
+    {
+        _disposed = true;
+        AdoApi.Changed -= OnAdoChanged;
+        base.Dispose();
+    }
+
+    private static AdoIterationDto? FindIteration(AdoWorkItemDto item, IReadOnlyList<AdoIterationDto> iterations)
+    {
+        var actual = AdoMapper.NormalizePath(item.IterationPath);
+        if (actual.Length == 0)
+        {
+            return null;
+        }
+
+        var selectable = iterations.Where(i => !string.IsNullOrWhiteSpace(i.ParentPath)).ToList();
+        foreach (var iteration in selectable)
+        {
+            var alias = AdoMapper.IterationAlias(iteration.Path) ?? AdoMapper.NormalizePath(iteration.Path);
+            if (alias.Length > 0 && string.Equals(alias, actual, StringComparison.OrdinalIgnoreCase))
+            {
+                return iteration;
+            }
+        }
+
+        return selectable
+            .Select(iteration => (iteration, alias: AdoMapper.IterationAlias(iteration.Path) ?? AdoMapper.NormalizePath(iteration.Path)))
+            .Where(pair => pair.alias.Length > 0
+                           && actual.StartsWith(pair.alias + "\\", StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(pair => pair.alias.Length)
+            .Select(pair => pair.iteration)
+            .FirstOrDefault();
+    }
+
+    private static string AdoIterationDisplayName(AdoIterationDto iteration)
+    {
+        var parts = AdoMapper.SplitPath(iteration.Path);
+        return parts.Length <= 1 ? iteration.Name : string.Join(" / ", parts.Skip(1));
+    }
+
+    private string? AdoRowIterationName(AdoRow row)
+    {
+        if (row.Iteration is not null)
+        {
+            return AdoIterationDisplayName(row.Iteration);
+        }
+
+        return string.IsNullOrWhiteSpace(row.Item.IterationPath) ? null : row.Item.IterationPath;
+    }
+
+    private static bool IsPlainTask(string type) => type is "Task" or "任务";
+
+    private static string AdoKindLabel(string type) => type switch
+    {
+        "Bug" or "缺陷" => "Bug",
+        "任务" or "Task" => "任务",
+        "调研" or "Research" => "调研",
+        "杂务" or "Chore" => "杂务",
+        _ => type,
+    };
+
+    private static string AdoKindClass(string type) => type switch
+    {
+        "Bug" or "缺陷" => "kind-bug",
+        "调研" or "Research" => "kind-research",
+        "杂务" or "Chore" => "kind-chore",
+        _ => "kind-task",
+    };
+
+    private static string AdoRowClass(string state) => AdoStateClass(state) switch
+    {
+        "state-done" or "state-verified" => "is-done",
+        _ => string.Empty,
+    };
+
+    private static string AdoStateClass(string state) => state switch
+    {
+        "新建" or "New" or "To Do" or "Proposed" => "state-open",
+        "活动" or "Active" or "In Progress" or "Doing" or "Committed" => "state-doing",
+        "已解决" or "Resolved" => "state-done",
+        "已验证" or "Verified" => "state-verified",
+        "已关闭" or "Closed" or "Done" or "Completed" => "state-closed",
+        "已删除" or "Removed" or "Canceled" => "state-canceled",
+        _ => "state-open",
+    };
+
+    private static string AdoStateDotClass(string state) => AdoStateClass(state) switch
+    {
+        "state-doing" => "doing",
+        "state-done" => "done",
+        "state-verified" => "verified",
+        "state-closed" => "closed",
+        "state-canceled" => "canceled",
+        _ => "open",
+    };
 
     private static string DueClass(TodoDto todo)
     {
@@ -436,4 +1102,6 @@
         TodoStatus.Canceled => "canceled",
         _ => "open",
     };
+
+    private sealed record AdoRow(AdoProjectDto Project, AdoWorkItemDto Item, AdoIterationDto? Iteration);
 }

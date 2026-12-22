@@ -86,7 +86,7 @@ internal sealed class ReminderToastWindow : Window
             Message = n.Message,
             ScheduledFor = n.CreatedAt,
         }).ToList();
-        Show(reminders, "ADO 同步");
+        Show(reminders, "ADO 云端提醒");
     }
 
     private static void Show(IReadOnlyList<RoutineReminderDto> reminders, string header)

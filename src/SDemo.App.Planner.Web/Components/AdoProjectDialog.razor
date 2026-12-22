@@ -86,13 +86,7 @@
                 </label>
             </div>
 
-            <div class="toggle-row">
-                <span>加入后台自动获取</span>
-                <label class="toggle">
-                    <input type="checkbox" @bind="_autoFetch" />
-                    <span class="toggle-track"></span>
-                </label>
-            </div>
+            <p class="settings-footnote">添加后会持续自动刷新，保持迭代、任务与 Bug 和云端一致；详情里可改状态、说明并上传附件。</p>
 
             @if (_error is not null)
             {
@@ -127,7 +121,6 @@
     private string _projectName = string.Empty;
     private string _assignedTo = string.Empty;
     private bool _skipClosed;
-    private bool _autoFetch;
     private bool _loading = true;
     private bool _iterationsLoading;
     private bool _assigneesLoading;
@@ -277,7 +270,7 @@
                 AssignedTo = string.IsNullOrWhiteSpace(_assignedTo) ? null : _assignedTo.Trim(),
                 IterationPaths = _iterationPaths.ToList(),
                 SkipClosed = _skipClosed,
-                AutoFetch = _autoFetch,
+                AutoFetch = true,
             });
 
             if (!result.Ok)

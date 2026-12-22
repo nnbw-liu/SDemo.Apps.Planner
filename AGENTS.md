@@ -6,9 +6,19 @@
 
 事序（sdemo.planner）：项目 → 大迭代 → 小迭代 → 工作项（任务/Bug/调研/杂务）；日常习惯与定时提醒；待办与日程同库不同表；AI 草稿审阅后入库；ICS 导出与只读订阅。
 
-## 现状（2026-12-11）
+## 现状（2026-12-21）
 
-✅ **2026-12-11 v0.11 ADO 独立目录（构建 + 91 单测通过）**：
+✅ **2026-12-21 v0.12 ADO 云端同步与写回（构建 + 100 单测通过）**：
+- 规则：项目/任务分本地与 ADO 两种；ADO 覆盖云端项目、迭代、任务、Bug，独立 `ado_*` 表无本地外键。
+- 云端写回：详情可改状态（PATCH `System.State`）、编辑标题/说明/优先级/指派/迭代/标签（只 PATCH 相对缓存变化的字段）、上传附件（POST `_apis/wit/attachments` + PATCH `AttachedFile` 关系）；先 GET 最新 rev 再带 `test /rev`，成功后才更新缓存，失败不改缓存。
+- 断开连接：同步/刷新/写回遇到超时、网络或 5xx 等错误把项目 `last_sync_ok=false` 并显示「断开连接」；云端明确拒绝 400/409 不标记断开；恢复后自动刷新变回「已连接」。
+- 持续一致：`AdoAutoSyncLoop` 启动首轮强制刷新全部 ADO 项目，之后按间隔刷新全部（默认 5 分钟、1–120）；打开 ADO 页/切换项目/打开详情立即刷新；`AdoService.Changed` 驱动页面重绘。
+- 迭代：迁移 `AdoV12` 新增 `ado_iteration`；成功同步时随快照整体替换，工作项缓存同时清理云端已删除/移出范围的条目。
+- 界面：`/ado` 按迭代分组展示任务/Bug，含连接状态胶囊、断开提示条与重连；详情状态按钮 + 云端字段编辑区 + 附件上传/展示 + 「在 ADO 打开」；桌面任务组件新增「本地任务 / ADO 云端」来源切换，ADO 模式可按项目 / 迭代 / 类型筛选并打开详情写回。
+- 云端更新提醒：后台 `SyncProjectAsync` 发现工作项新增/变更写 `ado_sync_event(direction=update, ok=true)`，Host 轮询后 `ReminderToastWindow.ShowAdoNotices` 弹右下角提醒卡；设置「云端有更新时弹出提醒」默认开（`ado.notifyUpdates`），页面内刷新传 `notifyUpdates:false` 不重复弹。
+- 验证记录：[docs/planner-v12.md](docs/planner-v12.md)。
+
+✅ **2026-12-11 v0.11 ADO 独立目录（已被 v0.12 的写回规则取代）**：
 - 分离：ADO 项目/工作项改存 `ado_project` / `ado_work_item` / `ado_state` / `ado_sync_event`，与本地 `project` / `todo` 无外键；本地项目、任务、Bug、迭代、日历不再受 ADO 状态影响。
 - 清理：启动时 `AdoService.CleanupLegacyMirror()` 软删旧 `azure-devops` 镜像项目及其下全部任务/迭代（含手写子任务），删 `ado.bind.` 设置；7 天内可回收站恢复。
 - 状态：直接使用云端 `System.State`；`FetchStatesAsync` 按项目 + 工作项类型缓存状态目录，详情按云端状态按钮改状态，不再映射本地六状态。
@@ -150,7 +160,8 @@ dotnet run --project src\SDemo.App.Planner.Host -- --headless --instance=dev --d
 
 | 改什么 | 读 |
 | --- | --- |
-| **v0.11 ADO 独立目录 / 动态状态 / 自动获取 / 离线回写** | [docs/planner-v11.md](docs/planner-v11.md) |
+| **v0.12 ADO 云端同步 / 写回 / 迭代 / 断开连接 / 持续刷新** | [docs/planner-v12.md](docs/planner-v12.md) |
+| **v0.11 ADO 独立目录 / 动态状态 / 自动获取 / 离线回写（已被 v0.12 取代）** | [docs/planner-v11.md](docs/planner-v11.md) |
 | **v0.10 旧 ADO 混表方案（已被 v0.11 取代）** | [docs/planner-v10.md](docs/planner-v10.md) |
 | **任务阶段进展** | [docs/planner-v08.md](docs/planner-v08.md) |
 | **任务桌面组件** | [docs/planner-widget-tasks.md](docs/planner-widget-tasks.md) |
@@ -232,10 +243,13 @@ dotnet run --project src\SDemo.App.Planner.Host -- --headless --instance=dev --d
 - 进展（v0.8）不走 `todo.revision`：列表/详情里的 `ProgressCount/ProgressPercent/LatestProgressTitle` 是 `MapTodos` 现算的，改进展不会让任务行编辑弹窗报 `CONFLICT`；要改任务本身仍按任务 `revision`。
 - 进展删软删后 7 天由 `PurgeExpiredProgress` 物理清理，进展附件随后被 `PurgeExpired` 的孤儿扫描删文件；删除任务时 `ApplyTodoWrites` 的 purge 分支级联清进展行，不要另写一套。
 - 新增附件 owner（如进展）必须同步三处：`AttachmentOwnerTypes.IsSupported`、`EnsureAttachmentOwner`、`AttachmentOwnerExists`，否则附件要么挂不上、要么删任务后文件永远不回收。
-- v0.11 起 ADO 不再写本地 `project` / `todo`：新数据只进 `ado_project` / `ado_work_item` / `ado_state` / `ado_sync_event`；本地页面不要重新出现 ADO 绑定、上传、关联、同步按钮。
+- v0.11 起 ADO 不再写本地 `project` / `todo`：新数据只进 `ado_project` / `ado_iteration` / `ado_work_item` / `ado_state` / `ado_sync_event`；本地页面不要重新出现 ADO 绑定、上传、关联、同步按钮。
 - 旧镜像清理只在启动时做一次：`SoftDeleteLegacyAdoMirror` 会软删旧 ADO 项目及其下所有任务/迭代（含手写子任务），并清 `ado.bind.`；不要在日常路径反复调用。
-- ADO 状态直接使用云端 `System.State`，不要过 `AdoMapper` 的六状态映射；状态按钮必须来自 `ado_state` 目录，PATCH 前先 GET 最新 rev。
-- 离线状态回写不能只 PATCH 本地缓存的 rev：`ChangeStateAsync` 每次先 `FetchWorkItemAsync` 拿最新 rev，409 也入队；后台 `PushDueStatesAsync` 按 1/5/15 分钟重试 3 次，失败写 `ado_sync_event`。
+- ADO 状态直接使用云端 `System.State`，不要过 `AdoMapper` 的六状态映射；写入以云端为准，PATCH 前先 GET 最新 rev 并带 `test /rev`。
+- ADO 一致性：不要重新加离线状态队列或本地乐观状态；写入成功后才更新缓存，失败不改缓存并保留错误；刷新/写回网络失败把项目标记为「断开连接」，云端 400/409 不标记断开。`ApplyAdoSnapshot` 会清理云端已不存在的旧工作项并替换 `ado_iteration`。
+- ADO 反向写入：`ChangeStateAsync` 只 PATCH `System.State`；`UpdateWorkItemAsync` 只 PATCH 相对缓存变化的字段（标题/Description/Priority 用 replace，指派/迭代/标签用 add，清空用 remove）；`UploadAttachmentAsync` 先 POST `_apis/wit/attachments?fileName=...` 再 PATCH `/relations/-` 添加 `AttachedFile`，详情 GET 用 `$expand=relations` 解析附件。附件不落本地表，单文件上限 `PlannerConstants.MaxAttachmentBytes`。
+- `AdoClient.UpdateWorkItemAsync` / `UpdateWorkItemStatusAsync` 是 v0.6–v0.10 本地 `todo` 旧写接口，UI 不再使用；ADO 独立目录走 `UpdateWorkItemFieldsAsync` / `UpdateWorkItemStateAsync` / `UploadAttachmentAsync`。
+- `AdoAutoSyncLoop` 会刷新全部 ADO 项目且启动首轮 `force:true`，`autoFetch.enabled` / `auto_fetch` 仅是历史字段不再生效；刷新间隔默认 5 分钟（1–120），超时默认 8 秒（3–60）。
 - `ado_project.ado_project` 有唯一索引；移除后重加同一云端项目会复活原行（`FindAdoProjectByName(includeDeleted:true)`），不要直接 `InsertAdoProject`，否则唯一键冲突。
 
 ## 不要读

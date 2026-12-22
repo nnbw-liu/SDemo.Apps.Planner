@@ -104,6 +104,42 @@ public sealed partial class PlannerStore
         db.SaveChanges();
     }
 
+    /// <summary>只更新连接状态（例如单条详情刷新成功/失败），不改「上次完整同步」时间。</summary>
+    public void SetAdoProjectConnection(string id, bool connected, string? message, DateTime nowUtc)
+    {
+        using var db = Open();
+        var row = db.AdoProjects.FirstOrDefault(x => x.Id == id && x.DeletedAt == null);
+        if (row is null)
+        {
+            return;
+        }
+
+        row.LastSyncOk = connected;
+        row.LastSyncMessage = TruncateAdoText(message, 1024);
+        row.UpdatedAt = nowUtc;
+        db.SaveChanges();
+    }
+
+    public void SetAllAdoProjectsConnection(bool connected, string? message, DateTime nowUtc)
+    {
+        using var db = Open();
+        var rows = db.AdoProjects.Where(x => x.DeletedAt == null).ToList();
+        if (rows.Count == 0)
+        {
+            return;
+        }
+
+        var text = TruncateAdoText(message, 1024);
+        foreach (var row in rows)
+        {
+            row.LastSyncOk = connected;
+            row.LastSyncMessage = text;
+            row.UpdatedAt = nowUtc;
+        }
+
+        db.SaveChanges();
+    }
+
     public void SoftDeleteAdoProject(string id, DateTime nowUtc)
     {
         using var db = Open();
@@ -124,6 +160,7 @@ public sealed partial class PlannerStore
             item.UpdatedAt = nowUtc;
         }
 
+        db.AdoIterations.RemoveRange(db.AdoIterations.Where(x => x.AdoProjectId == id));
         project.DeletedAt = nowUtc;
         project.UpdatedAt = nowUtc;
         db.SaveChanges();
@@ -204,16 +241,95 @@ public sealed partial class PlannerStore
         return db.AdoStates.Count(x => x.AdoProjectId == projectId);
     }
 
+    public int CountAdoIterations(string projectId)
+    {
+        using var db = Open();
+        // 分类根节点（parent_path 为空，通常是「迭代」）只是容器，不计入迭代数。
+        return db.AdoIterations.Count(x => x.AdoProjectId == projectId && x.ParentPath != null);
+    }
+
+    public IReadOnlyList<AdoIterationRow> QueryAdoIterations(string projectId)
+    {
+        using var db = Open();
+        return db.AdoIterations.AsNoTracking()
+            .Where(x => x.AdoProjectId == projectId)
+            .OrderBy(x => x.Sort)
+            .ThenBy(x => x.Path)
+            .ToList();
+    }
+
+    public void ReplaceAdoIterations(
+        string projectId,
+        IReadOnlyList<AdoIterationDto> iterations,
+        DateTime nowUtc)
+    {
+        using var db = Open();
+        using var transaction = db.Database.BeginTransaction();
+        ReplaceAdoIterationsCore(db, projectId, iterations, nowUtc);
+        db.SaveChanges();
+        transaction.Commit();
+    }
+
+    private static void ReplaceAdoIterationsCore(
+        PlannerDbContext db,
+        string projectId,
+        IReadOnlyList<AdoIterationDto> iterations,
+        DateTime nowUtc)
+    {
+        db.AdoIterations.RemoveRange(db.AdoIterations.Where(x => x.AdoProjectId == projectId));
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var sort = 0;
+        foreach (var iteration in iterations)
+        {
+            var path = NormalizeAdoPath(iteration.Path);
+            var externalId = string.IsNullOrWhiteSpace(iteration.ExternalId) ? path : iteration.ExternalId.Trim();
+            if (path.Length == 0 || !seen.Add(externalId))
+            {
+                continue;
+            }
+
+            db.AdoIterations.Add(new AdoIterationRow
+            {
+                AdoProjectId = projectId,
+                ExternalId = externalId,
+                Path = path,
+                ParentPath = string.IsNullOrWhiteSpace(iteration.ParentPath)
+                    ? null
+                    : NormalizeAdoPath(iteration.ParentPath),
+                Name = string.IsNullOrWhiteSpace(iteration.Name) ? path : iteration.Name.Trim(),
+                StartAt = iteration.StartAt?.UtcDateTime,
+                EndAt = iteration.EndAt?.UtcDateTime,
+                Sort = sort++,
+                UpdatedAt = nowUtc,
+            });
+        }
+    }
+
+    private static string NormalizeAdoPath(string? path) => (path ?? string.Empty).Trim().Trim('\\');
+
     /// <summary>
-    /// 把一次快照幂等写入。已存在的工作项只更新云端字段，保留待回写状态/重试信息。
+    /// 把一次快照幂等写入。已存在的工作项只更新云端字段；v0.11 遗留的离线队列字段一并清空，
+    /// 确保本地状态始终等于最近一次云端状态。传入 <paramref name="iterations"/> 时同步替换迭代目录。
     /// </summary>
     public AdoSnapshotApplyResult ApplyAdoSnapshot(
         string projectId,
         IReadOnlyList<AdoWorkItemDto> items,
         DateTime nowUtc)
+        => ApplyAdoSnapshot(projectId, items, null, nowUtc);
+
+    public AdoSnapshotApplyResult ApplyAdoSnapshot(
+        string projectId,
+        IReadOnlyList<AdoWorkItemDto> items,
+        IReadOnlyList<AdoIterationDto>? iterations,
+        DateTime nowUtc)
     {
         using var db = Open();
         using var transaction = db.Database.BeginTransaction();
+        if (iterations is not null)
+        {
+            ReplaceAdoIterationsCore(db, projectId, iterations, nowUtc);
+        }
+
         var existing = db.AdoWorkItems
             .Where(x => x.AdoProjectId == projectId)
             .ToDictionary(x => x.ExternalId, StringComparer.Ordinal);
@@ -221,9 +337,11 @@ public sealed partial class PlannerStore
         var created = 0;
         var updated = 0;
         var unchanged = 0;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var item in items)
         {
+            seen.Add(item.ExternalId);
             if (!existing.TryGetValue(item.ExternalId, out var row))
             {
                 row = new AdoWorkItemRow
@@ -267,6 +385,24 @@ public sealed partial class PlannerStore
             row.LastFetchedAt = nowUtc;
             row.UpdatedAt = nowUtc;
             row.DeletedAt = null;
+            row.SyncState = null;
+            row.PendingState = null;
+            row.SyncAttempts = 0;
+            row.NextRetryAt = null;
+            row.SyncError = null;
+        }
+
+        // 云端已删除 / 已移出同步范围的工作项不再保留在缓存里。
+        foreach (var stale in existing.Values.Where(row => row.DeletedAt is null && !seen.Contains(row.ExternalId)))
+        {
+            stale.DeletedAt = nowUtc;
+            stale.SyncState = null;
+            stale.PendingState = null;
+            stale.SyncAttempts = 0;
+            stale.NextRetryAt = null;
+            stale.SyncError = null;
+            stale.UpdatedAt = nowUtc;
+            updated++;
         }
 
         db.SaveChanges();
@@ -307,85 +443,13 @@ public sealed partial class PlannerStore
         row.LastFetchedAt = nowUtc;
         row.UpdatedAt = nowUtc;
         row.DeletedAt = null;
-        db.SaveChanges();
-        return true;
-    }
-
-    public void QueueAdoState(string id, string state, string? error, DateTime nowUtc)
-    {
-        using var db = Open();
-        var row = db.AdoWorkItems.FirstOrDefault(x => x.Id == id);
-        if (row is null)
-        {
-            return;
-        }
-
-        row.SyncState = "pending";
-        row.PendingState = state;
-        row.SyncAttempts = 0;
-        row.NextRetryAt = nowUtc;
-        row.SyncError = TruncateAdoText(error, 1024);
-        row.UpdatedAt = nowUtc;
-        db.SaveChanges();
-    }
-
-    public void MarkAdoStateAttempt(
-        string id,
-        int attempts,
-        DateTime? nextRetryAt,
-        string? error,
-        bool permanent,
-        DateTime nowUtc)
-    {
-        using var db = Open();
-        var row = db.AdoWorkItems.FirstOrDefault(x => x.Id == id);
-        if (row is null)
-        {
-            return;
-        }
-
-        row.SyncState = permanent ? "failed" : "pending";
-        row.PendingState = permanent ? null : row.PendingState;
-        row.SyncAttempts = attempts;
-        row.NextRetryAt = permanent ? null : nextRetryAt;
-        row.SyncError = TruncateAdoText(error, 1024);
-        row.UpdatedAt = nowUtc;
-        db.SaveChanges();
-    }
-
-    public void CompleteAdoStatePush(string id, string state, int rev, DateTime nowUtc)
-    {
-        using var db = Open();
-        var row = db.AdoWorkItems.FirstOrDefault(x => x.Id == id);
-        if (row is null)
-        {
-            return;
-        }
-
-        row.State = state;
-        row.Rev = rev;
         row.SyncState = null;
         row.PendingState = null;
         row.SyncAttempts = 0;
         row.NextRetryAt = null;
         row.SyncError = null;
-        row.LastFetchedAt = nowUtc;
-        row.UpdatedAt = nowUtc;
         db.SaveChanges();
-    }
-
-    public IReadOnlyList<AdoWorkItemRow> ListDueAdoStatePushes(DateTime nowUtc, int limit = 20)
-    {
-        using var db = Open();
-        return db.AdoWorkItems.AsNoTracking()
-            .Where(x => x.DeletedAt == null
-                        && x.SyncState == "pending"
-                        && x.PendingState != null
-                        && (x.NextRetryAt == null || x.NextRetryAt <= nowUtc))
-            .OrderBy(x => x.NextRetryAt)
-            .ThenBy(x => x.UpdatedAt)
-            .Take(Math.Clamp(limit, 1, 100))
-            .ToList();
+        return true;
     }
 
     // ── 状态目录 ───────────────────────────────────────────────────────────
@@ -447,7 +511,7 @@ public sealed partial class PlannerStore
     {
         using var db = Open();
         return db.AdoSyncEvents.AsNoTracking()
-            .Where(x => !x.Ok && !x.Notified)
+            .Where(x => !x.Notified && (!x.Ok || x.Direction == "update"))
             .OrderBy(x => x.CreatedAt)
             .Take(Math.Clamp(limit, 1, 100))
             .ToList();

@@ -59,6 +59,8 @@ public sealed class PlannerDbContext(DbContextOptions<PlannerDbContext> options)
 
     public DbSet<AdoWorkItemRow> AdoWorkItems => Set<AdoWorkItemRow>();
 
+    public DbSet<AdoIterationRow> AdoIterations => Set<AdoIterationRow>();
+
     public DbSet<AdoStateRow> AdoStates => Set<AdoStateRow>();
 
     public DbSet<AdoSyncEventRow> AdoSyncEvents => Set<AdoSyncEventRow>();
@@ -173,6 +175,22 @@ public sealed class PlannerDbContext(DbContextOptions<PlannerDbContext> options)
             entity.HasIndex(x => x.DeletedAt);
             entity.HasIndex(x => new { x.SyncState, x.NextRetryAt });
             entity.HasIndex(x => x.State);
+        });
+
+        modelBuilder.Entity<AdoIterationRow>(entity =>
+        {
+            entity.ToTable("ado_iteration");
+            entity.HasKey(x => new { x.AdoProjectId, x.ExternalId });
+            entity.Property(x => x.AdoProjectId).HasColumnName("ado_project_id").HasMaxLength(64);
+            entity.Property(x => x.ExternalId).HasColumnName("external_id").HasMaxLength(128);
+            entity.Property(x => x.Path).HasColumnName("path").HasMaxLength(512).IsRequired();
+            entity.Property(x => x.ParentPath).HasColumnName("parent_path").HasMaxLength(512);
+            entity.Property(x => x.Name).HasColumnName("name").HasMaxLength(200).IsRequired();
+            entity.Property(x => x.StartAt).HasColumnName("start_at").HasConversion(UtcConverter);
+            entity.Property(x => x.EndAt).HasColumnName("end_at").HasConversion(UtcConverter);
+            entity.Property(x => x.Sort).HasColumnName("sort");
+            entity.Property(x => x.UpdatedAt).HasColumnName("updated_at").HasConversion(UtcRequiredConverter);
+            entity.HasIndex(x => new { x.AdoProjectId, x.Path });
         });
 
         modelBuilder.Entity<AdoStateRow>(entity =>

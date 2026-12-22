@@ -3,9 +3,10 @@ namespace SDemo.App.Planner.Contracts;
 // ─────────────────────────────────────────────────────────────────────────────
 // Azure DevOps（ADO Server）接入：ADO 与本地彻底分家。
 //
-// 本地项目 / 任务 / Bug 只走本地六状态；ADO 项目与工作项存在独立的
-// ado_project / ado_work_item 表里，状态直接使用云端工作项类型允许的状态名。
-// 两边不再有上传、关联、双向同步或字段级合并。
+// 本地项目 / 任务 / Bug 只走本地六状态；ADO 项目 / 迭代 / 工作项存在独立的
+// ado_* 表里，状态直接使用云端 System.State。ADO 内容查看云端镜像，也支持
+// 反向操作云端（改状态、改说明/字段、上传附件）：只有云端写入成功后才更新
+// 本地缓存，失败不乐观改缓存；连不上云端时标记为「断开连接」。
 // ─────────────────────────────────────────────────────────────────────────────
 
 /// <summary>ADO 连接设置：集合地址 + PAT；具体同步哪个项目在 ADO 页里添加。</summary>
@@ -31,16 +32,19 @@ public sealed record AdoConnectionInput
     public bool ClearPat { get; init; }
 }
 
-/// <summary>全局 ADO 自动获取设置；具体项目还要单独打开。</summary>
+/// <summary>全局 ADO 刷新节奏；所有已添加的 ADO 项目始终自动保持与云端一致。</summary>
 public sealed record AdoAutoFetchSettingsDto
 {
-    public bool Enabled { get; init; }
+    public bool Enabled { get; init; } = true;
 
-    /// <summary>间隔分钟数，默认 15；范围 5–120。</summary>
-    public int IntervalMinutes { get; init; } = 15;
+    /// <summary>后台刷新间隔分钟数，默认 5；范围 1–120。</summary>
+    public int IntervalMinutes { get; init; } = 5;
 
     /// <summary>单次网络操作超时秒数，默认 8；范围 3–60。</summary>
     public int TimeoutSeconds { get; init; } = 8;
+
+    /// <summary>后台刷新发现云端工作项有新增或变更时，在桌面右下角弹提醒卡；默认开启。</summary>
+    public bool NotifyUpdates { get; init; } = true;
 }
 
 /// <summary>一次拉取的范围过滤。</summary>
@@ -155,6 +159,32 @@ public sealed class AdoIterationDto
     public DateTimeOffset? EndAt { get; init; }
 }
 
+/// <summary>云端工作项上挂的一个附件关系（来自工作项 relations，可上传后刷新展示）。</summary>
+public sealed record AdoAttachmentDto
+{
+    public required string Name { get; init; }
+
+    public string? Url { get; init; }
+
+    public string? Comment { get; init; }
+}
+
+/// <summary>编辑 ADO 工作项内容字段；空文本表示清空可选字段（标题必填）。</summary>
+public sealed record AdoWorkItemEditInput
+{
+    public string Title { get; init; } = string.Empty;
+
+    public string? Notes { get; init; }
+
+    public int? AdoPriority { get; init; }
+
+    public string? AssignedTo { get; init; }
+
+    public string? IterationPath { get; init; }
+
+    public string? Tags { get; init; }
+}
+
 /// <summary>ADO 工作项。描述已从 HTML 转成纯文本。</summary>
 public sealed class AdoWorkItemDto
 {
@@ -193,15 +223,8 @@ public sealed class AdoWorkItemDto
 
     public required string Url { get; init; }
 
-    /// <summary>pending / failed；空表示状态已与云端一致。</summary>
-    public string? SyncState { get; init; }
-
-    /// <summary>等待回写的云端状态名。</summary>
-    public string? PendingState { get; init; }
-
-    public string? SyncError { get; init; }
-
-    public int SyncAttempts { get; init; }
+    /// <summary>工作项 relations 里的 AttachedFile 附件；列表快照为空，详情 GET 带 relations。</summary>
+    public IReadOnlyList<AdoAttachmentDto> Attachments { get; init; } = [];
 
     public DateTimeOffset? LastFetchedAt { get; init; }
 }
@@ -238,16 +261,22 @@ public sealed record AdoProjectDto
 
     public bool SkipClosed { get; init; }
 
-    /// <summary>是否参与后台自动获取（全局开关打开时生效）。</summary>
-    public bool AutoFetch { get; init; }
+    /// <summary>兼容旧字段：ADO 项目始终参与后台刷新，不再提供手动开关。</summary>
+    public bool AutoFetch { get; init; } = true;
 
     public DateTimeOffset? LastSyncAt { get; init; }
 
     public bool LastSyncOk { get; init; }
 
+    /// <summary>最近一次云端同步是否可用；false 时界面标记为「断开连接」。</summary>
+    public bool IsConnected { get; init; }
+
     public string? LastSyncMessage { get; init; }
 
     public int WorkItemCount { get; init; }
+
+    /// <summary>已从云端同步下来的迭代数。</summary>
+    public int IterationCount { get; init; }
 
     public int StateCount { get; init; }
 
@@ -267,7 +296,8 @@ public sealed record AdoProjectInput
 
     public bool SkipClosed { get; init; }
 
-    public bool AutoFetch { get; init; }
+    /// <summary>兼容旧字段：新添加的 ADO 项目始终自动刷新。</summary>
+    public bool AutoFetch { get; init; } = true;
 }
 
 /// <summary>一次 ADO 项目同步的统计。</summary>
@@ -315,13 +345,10 @@ public sealed record AdoStateResultDto
     public IReadOnlyList<AdoStateDto> States { get; init; } = [];
 }
 
-/// <summary>工作项详情刷新 / 状态变更的结果。</summary>
+/// <summary>工作项详情刷新 / 云端写入（改状态、保存字段、上传附件）的结果。</summary>
 public sealed record AdoWorkItemStateResultDto
 {
     public bool Ok { get; init; }
-
-    /// <summary>断网时已写入后台队列，联网后自动重试。</summary>
-    public bool Queued { get; init; }
 
     public string Message { get; init; } = string.Empty;
 
@@ -342,7 +369,7 @@ public sealed record AdoWorkItemQuery
     public int Limit { get; init; } = 200;
 }
 
-/// <summary>后台同步失败提醒；由 Host 轮询后弹提醒卡。</summary>
+/// <summary>后台同步提醒（云端更新或同步失败）；由 Host 轮询后弹提醒卡。</summary>
 public sealed record AdoSyncNoticeDto
 {
     public string? Id { get; init; }

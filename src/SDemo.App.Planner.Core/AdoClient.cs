@@ -8,7 +8,8 @@ using SDemo.App.Planner.Contracts;
 namespace SDemo.App.Planner.Core;
 
 /// <summary>
-/// Azure DevOps Server（本地部署）只读客户端。**只依赖 HttpClient**，无模型凭证；
+/// Azure DevOps Server（本地部署）客户端：读取 + 反向写入（状态 / 字段 / 附件）。
+/// **只依赖 HttpClient**，无模型凭证；
 /// 认证用 PAT 的 Basic 头（<c>":" + pat</c>），api-version 固定 5.1（服务端是 ADO Server 2020，
 /// 6.0/7.1 会 400）。
 /// </summary>
@@ -415,7 +416,7 @@ public sealed class AdoClient(HttpClient http)
 
         using var doc = await SendAsync(
             HttpMethod.Get,
-            $"{root}/_apis/wit/workitems/{id.ToString(CultureInfo.InvariantCulture)}?api-version={ApiVersion}",
+            $"{root}/_apis/wit/workitems/{id.ToString(CultureInfo.InvariantCulture)}?$expand=relations&api-version={ApiVersion}",
             pat,
             null,
             ct);
@@ -605,6 +606,246 @@ public sealed class AdoClient(HttpClient http)
             Message = $"ADO 拒绝了这次状态同步：{lastError}",
             ExternalId = id.ToString(CultureInfo.InvariantCulture),
         };
+    }
+
+    /// <summary>
+    /// 按原生字段写入 ADO：只带调用方给出的变更字段和 <c>test /rev</c>，不改其它云端字段。
+    /// </summary>
+    public async Task<AdoWorkItemSyncResultDto> UpdateWorkItemFieldsAsync(
+        string collectionUrl,
+        string pat,
+        long id,
+        IReadOnlyList<AdoFieldUpdate> changes,
+        int expectedRev,
+        CancellationToken ct = default)
+    {
+        var root = NormalizeCollection(collectionUrl);
+        if (root.Length == 0)
+        {
+            throw PlannerException.Validation("集合地址不能为空");
+        }
+
+        var url = $"{root}/_apis/wit/workitems/{id.ToString(CultureInfo.InvariantCulture)}?api-version={ApiVersion}";
+        var ops = new List<Dictionary<string, object?>>
+        {
+            PatchOp("test", "/rev", expectedRev),
+        };
+        foreach (var change in changes)
+        {
+            var path = "/fields/" + change.Field;
+            if (change.Remove)
+            {
+                ops.Add(new Dictionary<string, object?>
+                {
+                    ["op"] = "remove",
+                    ["path"] = path,
+                });
+            }
+            else
+            {
+                var op = change.Field is "System.Title" or "System.Description" or "Microsoft.VSTS.Common.Priority"
+                    ? "replace"
+                    : "add";
+                ops.Add(PatchOp(op, path, change.Value));
+            }
+        }
+
+        var (status, text) = await SendRawAsync(
+            HttpMethod.Patch, url, pat, ops, "application/json-patch+json", ct);
+
+        if (status is >= 200 and < 300)
+        {
+            var (rev, projectName) = ReadWriteResponse(text);
+            var itemUrl = string.IsNullOrWhiteSpace(projectName)
+                ? $"{root}/_workitems/edit/{id.ToString(CultureInfo.InvariantCulture)}"
+                : AdoMapper.WorkItemUrl(root, projectName, id);
+            return new AdoWorkItemSyncResultDto
+            {
+                Ok = true,
+                Message = $"已保存到 ADO #{id}（rev {rev}）。",
+                ExternalId = id.ToString(CultureInfo.InvariantCulture),
+                ExternalRev = rev,
+                ExternalUrl = itemUrl,
+                ChangedFields = changes.Select(c => c.Field).ToList(),
+            };
+        }
+
+        var detail = Snippet(text);
+        if (status == 409)
+        {
+            return new AdoWorkItemSyncResultDto
+            {
+                Ok = false,
+                Message = $"ADO 里的这条工作项刚刚又被改过（读到的 rev {expectedRev} 不是最新），请刷新后重试。",
+                ExternalId = id.ToString(CultureInfo.InvariantCulture),
+            };
+        }
+
+        if (status is 400 or 422)
+        {
+            return new AdoWorkItemSyncResultDto
+            {
+                Ok = false,
+                Message = $"ADO 拒绝了这次修改：{detail}",
+                ExternalId = id.ToString(CultureInfo.InvariantCulture),
+            };
+        }
+
+        throw new PlannerException(
+            ErrorCodes.AdoUnavailable,
+            $"Azure DevOps 返回 HTTP {status}：{detail}",
+            HintFor(status));
+    }
+
+    /// <summary>
+    /// 上传附件到 ADO 并为工作项添加 <c>AttachedFile</c> 关系。分两步：POST 二进制到
+    /// <c>_apis/wit/attachments</c>，再带 <c>test /rev</c> 往工作项 relations 里 add 一条关系。
+    /// </summary>
+    public async Task<AdoWorkItemSyncResultDto> UploadAttachmentAsync(
+        string collectionUrl,
+        string pat,
+        long workItemId,
+        string fileName,
+        byte[] content,
+        int expectedRev,
+        CancellationToken ct = default)
+    {
+        var root = NormalizeCollection(collectionUrl);
+        if (root.Length == 0)
+        {
+            throw PlannerException.Validation("集合地址不能为空");
+        }
+
+        if (string.IsNullOrWhiteSpace(fileName))
+        {
+            throw PlannerException.Validation("附件文件名不能为空");
+        }
+
+        // 1. 上传二进制，返回可挂在 relation 上的附件 URL。
+        var uploadUrl = $"{root}/_apis/wit/attachments?fileName={Uri.EscapeDataString(fileName)}&api-version={ApiVersion}";
+        using var uploadRequest = new HttpRequestMessage(HttpMethod.Post, uploadUrl);
+        ApplyAuth(uploadRequest, pat);
+        uploadRequest.Content = new ByteArrayContent(content);
+        uploadRequest.Content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+        using var uploadResponse = await http.SendAsync(uploadRequest, ct);
+        var uploadText = await uploadResponse.Content.ReadAsStringAsync(ct);
+        var uploadStatus = (int)uploadResponse.StatusCode;
+        if (uploadStatus is < 200 or >= 300)
+        {
+            var detail = Snippet(uploadText);
+            if (uploadStatus is 400 or 413)
+            {
+                return new AdoWorkItemSyncResultDto
+                {
+                    Ok = false,
+                    Message = $"ADO 拒绝了附件上传：{detail}",
+                    ExternalId = workItemId.ToString(CultureInfo.InvariantCulture),
+                };
+            }
+
+            throw new PlannerException(
+                ErrorCodes.AdoUnavailable,
+                $"Azure DevOps 返回 HTTP {uploadStatus}：{detail}",
+                HintFor(uploadStatus));
+        }
+
+        string? attachmentUrl = null;
+        try
+        {
+            using var uploadDoc = JsonDocument.Parse(uploadText);
+            if (uploadDoc.RootElement.TryGetProperty("url", out var urlElement))
+            {
+                attachmentUrl = urlElement.GetString();
+            }
+
+            if (string.IsNullOrWhiteSpace(attachmentUrl)
+                && uploadDoc.RootElement.TryGetProperty("id", out var idElement))
+            {
+                var attachmentId = idElement.ValueKind == JsonValueKind.String
+                    ? idElement.GetString()
+                    : idElement.GetRawText();
+                if (!string.IsNullOrWhiteSpace(attachmentId))
+                {
+                    attachmentUrl = $"{root}/_apis/wit/attachments/{attachmentId}";
+                }
+            }
+        }
+        catch (JsonException ex)
+        {
+            throw new PlannerException(ErrorCodes.AdoUnavailable, $"ADO 附件上传返回了非 JSON 内容：{ex.Message}");
+        }
+
+        if (string.IsNullOrWhiteSpace(attachmentUrl))
+        {
+            return new AdoWorkItemSyncResultDto
+            {
+                Ok = false,
+                Message = "ADO 已接收附件，但返回里没有附件地址。",
+                ExternalId = workItemId.ToString(CultureInfo.InvariantCulture),
+            };
+        }
+
+        // 2. 把附件关系挂到工作项上。
+        var patchUrl = $"{root}/_apis/wit/workitems/{workItemId.ToString(CultureInfo.InvariantCulture)}?api-version={ApiVersion}";
+        var ops = new List<Dictionary<string, object?>>
+        {
+            PatchOp("test", "/rev", expectedRev),
+            PatchOp("add", "/relations/-", new Dictionary<string, object?>
+            {
+                ["rel"] = "AttachedFile",
+                ["url"] = attachmentUrl,
+                ["attributes"] = new Dictionary<string, object?>
+                {
+                    ["comment"] = fileName,
+                },
+            }),
+        };
+
+        var (status, text) = await SendRawAsync(
+            HttpMethod.Patch, patchUrl, pat, ops, "application/json-patch+json", ct);
+
+        if (status is >= 200 and < 300)
+        {
+            var (rev, projectName) = ReadWriteResponse(text);
+            var itemUrl = string.IsNullOrWhiteSpace(projectName)
+                ? $"{root}/_workitems/edit/{workItemId.ToString(CultureInfo.InvariantCulture)}"
+                : AdoMapper.WorkItemUrl(root, projectName, workItemId);
+            return new AdoWorkItemSyncResultDto
+            {
+                Ok = true,
+                Message = $"已上传附件「{fileName}」到 ADO #{workItemId}（rev {rev}）。",
+                ExternalId = workItemId.ToString(CultureInfo.InvariantCulture),
+                ExternalRev = rev,
+                ExternalUrl = itemUrl,
+                ChangedFields = ["附件"],
+            };
+        }
+
+        var patchDetail = Snippet(text);
+        if (status == 409)
+        {
+            return new AdoWorkItemSyncResultDto
+            {
+                Ok = false,
+                Message = $"ADO 里的这条工作项刚刚又被改过（读到的 rev {expectedRev} 不是最新），请刷新后重试上传。",
+                ExternalId = workItemId.ToString(CultureInfo.InvariantCulture),
+            };
+        }
+
+        if (status is 400 or 422)
+        {
+            return new AdoWorkItemSyncResultDto
+            {
+                Ok = false,
+                Message = $"ADO 拒绝了附件关系写入：{patchDetail}",
+                ExternalId = workItemId.ToString(CultureInfo.InvariantCulture),
+            };
+        }
+
+        throw new PlannerException(
+            ErrorCodes.AdoUnavailable,
+            $"Azure DevOps 返回 HTTP {status}：{patchDetail}",
+            HintFor(status));
     }
 
     /// <summary>
@@ -1152,7 +1393,96 @@ public sealed class AdoClient(HttpClient http)
             ParentExternalId = FieldLong(fields, "System.Parent")?.ToString(CultureInfo.InvariantCulture),
             ChangedAt = ReadDateTime(fields, "System.ChangedDate"),
             Url = AdoMapper.WorkItemUrl(root, projectName, id),
+            Attachments = ReadAttachments(element),
         };
+    }
+
+    private static IReadOnlyList<AdoAttachmentDto> ReadAttachments(JsonElement workItem)
+    {
+        if (!workItem.TryGetProperty("relations", out var relations) || relations.ValueKind != JsonValueKind.Array)
+        {
+            return [];
+        }
+
+        var attachments = new List<AdoAttachmentDto>();
+        foreach (var relation in relations.EnumerateArray())
+        {
+            if (!relation.TryGetProperty("rel", out var relElement)
+                || !string.Equals(relElement.GetString(), "AttachedFile", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var url = relation.TryGetProperty("url", out var urlElement) ? urlElement.GetString() : null;
+            string? name = null;
+            string? comment = null;
+            if (relation.TryGetProperty("attributes", out var attributes) && attributes.ValueKind == JsonValueKind.Object)
+            {
+                comment = attributes.TryGetProperty("comment", out var commentElement) ? commentElement.GetString() : null;
+                if (attributes.TryGetProperty("name", out var nameElement))
+                {
+                    name = nameElement.GetString();
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                name = FileNameFromAttachmentUrl(url) ?? comment ?? "附件";
+            }
+
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                name = "附件";
+            }
+
+            attachments.Add(new AdoAttachmentDto
+            {
+                Name = name,
+                Url = url,
+                Comment = comment,
+            });
+        }
+
+        return attachments;
+    }
+
+    private static string? FileNameFromAttachmentUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url))
+        {
+            return null;
+        }
+
+        try
+        {
+            var queryIndex = url.IndexOf('?', StringComparison.Ordinal);
+            if (queryIndex < 0)
+            {
+                return null;
+            }
+
+            foreach (var pair in url[(queryIndex + 1)..].Split('&', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var eq = pair.IndexOf('=', StringComparison.Ordinal);
+                if (eq <= 0)
+                {
+                    continue;
+                }
+
+                var key = Uri.UnescapeDataString(pair[..eq]);
+                if (string.Equals(key, "fileName", StringComparison.OrdinalIgnoreCase))
+                {
+                    var value = Uri.UnescapeDataString(pair[(eq + 1)..]);
+                    return string.IsNullOrWhiteSpace(value) ? null : value;
+                }
+            }
+        }
+        catch (UriFormatException)
+        {
+            // 解析失败时回退到 comment / 默认名。
+        }
+
+        return null;
     }
 
     private static string? ReadAssignedTo(JsonElement fields)
@@ -1249,6 +1579,14 @@ public sealed class AdoClient(HttpClient http)
         }
     }
 
+    private static void ApplyAuth(HttpRequestMessage request, string pat)
+    {
+        request.Headers.Authorization = new AuthenticationHeaderValue(
+            "Basic",
+            Convert.ToBase64String(Encoding.UTF8.GetBytes(":" + pat)));
+        request.Headers.Accept.ParseAdd("application/json");
+    }
+
     /// <summary>发请求并拿回状态码与正文；调用方自己决定怎么解释错误（工作项 PATCH 要按状态重试）。</summary>
     private async Task<(int Status, string Text)> SendRawAsync(
         HttpMethod method,
@@ -1259,10 +1597,7 @@ public sealed class AdoClient(HttpClient http)
         CancellationToken ct)
     {
         using var request = new HttpRequestMessage(method, url);
-        request.Headers.Authorization = new AuthenticationHeaderValue(
-            "Basic",
-            Convert.ToBase64String(Encoding.UTF8.GetBytes(":" + pat)));
-        request.Headers.Accept.ParseAdd("application/json");
+        ApplyAuth(request, pat);
         if (body is not null)
         {
             request.Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, mediaType);
@@ -1289,3 +1624,6 @@ public sealed class AdoClient(HttpClient http)
 
     internal static string NormalizeCollection(string? url) => (url ?? string.Empty).Trim().TrimEnd('/');
 }
+
+/// <summary>ADO 字段级 JSON Patch 变更；<see cref="Remove"/> 为 true 时用 remove 清空可选字段。</summary>
+public sealed record AdoFieldUpdate(string Field, object? Value, bool Remove = false);

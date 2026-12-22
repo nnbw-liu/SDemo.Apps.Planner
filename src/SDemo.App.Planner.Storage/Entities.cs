@@ -134,7 +134,8 @@ public sealed class AdoSyncLogRow
 
 /// <summary>
 /// 独立的 ADO 项目：一个云端项目一条。与本地 <see cref="ProjectRow"/> 没有外键，
-/// 也不参与本地六状态；同步范围与自动获取开关都挂在它身上。
+/// 也不参与本地六状态；同步范围与最近连接状态都挂在它身上。
+/// ADO 项目始终自动刷新以保持与云端一致。
 /// </summary>
 public sealed class AdoProjectRow
 {
@@ -170,7 +171,7 @@ public sealed class AdoProjectRow
 
 /// <summary>
 /// 独立的 ADO 工作项。状态 <see cref="State"/> 是云端原生状态名，不做本地映射；
-/// 断网改状态时 <see cref="PendingState"/> 保留目标值，联网后由后台队列回写。
+/// 只作云端查看，本地不会改状态，也不会产生待回写队列。
 /// </summary>
 public sealed class AdoWorkItemRow
 {
@@ -211,10 +212,10 @@ public sealed class AdoWorkItemRow
 
     public string? Url { get; set; }
 
-    /// <summary>pending / failed；空表示状态已与云端一致。</summary>
+    /// <summary>历史遗留列（v0.11 离线回写队列），v0.12 起不再读写。</summary>
     public string? SyncState { get; set; }
 
-    /// <summary>等待回写的云端状态名。</summary>
+    /// <summary>历史遗留列（v0.11 离线回写队列），v0.12 起不再读写。</summary>
     public string? PendingState { get; set; }
 
     public int SyncAttempts { get; set; }
@@ -232,7 +233,35 @@ public sealed class AdoWorkItemRow
     public DateTime? DeletedAt { get; set; }
 }
 
-/// <summary>某云端项目 + 工作项类型允许的状态目录；离线时用它渲染状态下拉。</summary>
+/// <summary>
+/// ADO 云端迭代目录（项目 + 迭代）。每次成功同步云端快照时整体替换，
+/// 仅用于云端查看页按迭代分组与筛选；与本地 iteration 表无关。
+/// </summary>
+public sealed class AdoIterationRow
+{
+    public string AdoProjectId { get; set; } = string.Empty;
+
+    /// <summary>云端分类节点 identifier；缺失时用路径兜底。</summary>
+    public string ExternalId { get; set; } = string.Empty;
+
+    /// <summary>规范化后的分类节点路径，不含首尾反斜杠。</summary>
+    public string Path { get; set; } = string.Empty;
+
+    public string? ParentPath { get; set; }
+
+    public string Name { get; set; } = string.Empty;
+
+    public DateTime? StartAt { get; set; }
+
+    public DateTime? EndAt { get; set; }
+
+    /// <summary>云端树的顺序（深度优先），前端按此排序。</summary>
+    public int Sort { get; set; }
+
+    public DateTime UpdatedAt { get; set; }
+}
+
+/// <summary>某云端项目 + 工作项类型允许的状态目录；只作展示参考，不再用于本地改状态。</summary>
 public sealed class AdoStateRow
 {
     public string AdoProjectId { get; set; } = string.Empty;

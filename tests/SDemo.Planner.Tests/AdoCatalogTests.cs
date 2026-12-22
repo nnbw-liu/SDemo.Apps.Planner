@@ -50,25 +50,29 @@ public sealed class AdoCatalogTests
     }
 
     [Fact]
-    public void AutoFetchSettings_ClampAndPersist()
+    public void AutoFetchSettings_AlwaysOn_AndClampAndPersist()
     {
         using var host = new TestHost();
         var ado = CreateService(host);
 
         var defaults = ado.GetAutoFetchSettings();
-        Assert.False(defaults.Enabled);
-        Assert.Equal(15, defaults.IntervalMinutes);
+        Assert.True(defaults.Enabled);
+        Assert.Equal(5, defaults.IntervalMinutes);
         Assert.Equal(8, defaults.TimeoutSeconds);
+        Assert.True(defaults.NotifyUpdates);
 
         var saved = ado.SaveAutoFetchSettings(new AdoAutoFetchSettingsDto
         {
-            Enabled = true,
-            IntervalMinutes = 1,
+            Enabled = false,
+            IntervalMinutes = 0,
             TimeoutSeconds = 999,
+            NotifyUpdates = false,
         });
         Assert.True(saved.Enabled);
-        Assert.Equal(5, saved.IntervalMinutes);
+        Assert.Equal(1, saved.IntervalMinutes);
         Assert.Equal(60, saved.TimeoutSeconds);
+        Assert.False(saved.NotifyUpdates);
+        Assert.False(ado.GetAutoFetchSettings().NotifyUpdates);
     }
 
     [Fact]
@@ -155,32 +159,57 @@ public sealed class AdoCatalogTests
     }
 
     [Fact]
-    public void StateQueue_OnlyReturnsDueItems_AndKeepsTargetState()
+    public void Snapshot_StoresIterations_AndClearsLegacyQueueFields()
     {
         using var host = new TestHost();
         var ado = CreateService(host);
         var project = NewProject(host, "ado-p1", "Demo");
-        host.Store.ApplyAdoSnapshot(project.Id,
-            [WorkItem("1", "离线改状态", "Task", "新建", null, 3, null)], DateTime.UtcNow);
+        var item = WorkItem("1", "云端状态", "Task", "活动", null, 3, null);
+        host.Store.ApplyAdoSnapshot(project.Id, [item], DateTime.UtcNow);
 
-        var item = ado.QueryWorkItems(new AdoWorkItemQuery { ProjectId = project.Id }).Single();
-        Assert.NotNull(item.Id);
-        host.Store.QueueAdoState(item.Id!, "已关闭", "连不上", DateTime.UtcNow);
+        var saved = ado.QueryWorkItems(new AdoWorkItemQuery { ProjectId = project.Id }).Single();
+        Assert.NotNull(saved.Id);
 
-        var due = host.Store.ListDueAdoStatePushes(DateTime.UtcNow);
-        var queued = Assert.Single(due);
-        Assert.Equal("已关闭", queued.PendingState);
-        Assert.Equal("pending", queued.SyncState);
-        Assert.Equal(0, queued.SyncAttempts);
+        using (var db = host.Store.Open())
+        {
+            var row = db.AdoWorkItems.Single(x => x.Id == saved.Id);
+            row.SyncState = "pending";
+            row.PendingState = "已关闭";
+            row.SyncAttempts = 2;
+            row.SyncError = "旧队列";
+            db.SaveChanges();
+        }
 
-        var later = DateTime.UtcNow.AddMinutes(10);
-        host.Store.MarkAdoStateAttempt(item.Id, 1, later, "仍然连不上", permanent: false, DateTime.UtcNow);
-        Assert.Empty(host.Store.ListDueAdoStatePushes(DateTime.UtcNow));
-        Assert.Single(host.Store.ListDueAdoStatePushes(later));
+        host.Store.ApplyAdoSnapshot(
+            project.Id,
+            [WorkItem("1", "云端状态", "Task", "已解决", null, 3, null)],
+            [
+                new AdoIterationDto
+                {
+                    ExternalId = "it-301",
+                    Path = "Demo\\迭代\\3.0.1",
+                    ParentPath = "Demo\\迭代",
+                    Name = "3.0.1",
+                },
+            ],
+            DateTime.UtcNow);
 
-        host.Store.MarkAdoStateAttempt(item.Id, 3, null, "彻底失败", permanent: true, DateTime.UtcNow);
-        Assert.Empty(host.Store.ListDueAdoStatePushes(later));
-        Assert.Equal("failed", host.Store.GetAdoWorkItem(item.Id)!.SyncState);
+        var refreshed = host.Store.GetAdoWorkItem(saved.Id!)!;
+        Assert.Equal("已解决", refreshed.State);
+        Assert.Null(refreshed.SyncState);
+        Assert.Null(refreshed.PendingState);
+        Assert.Equal(0, refreshed.SyncAttempts);
+        Assert.Null(refreshed.SyncError);
+
+        var iterations = ado.GetIterations(project.Id);
+        var iteration = Assert.Single(iterations);
+        Assert.Equal("Demo\\迭代\\3.0.1", iteration.Path);
+        Assert.Equal(1, ado.GetProject(project.Id)!.IterationCount);
+
+        // 云端工作项被删除后，下一次完整快照应把它从只读缓存里移除。
+        host.Store.ApplyAdoSnapshot(project.Id, [], [], DateTime.UtcNow);
+        Assert.Empty(ado.QueryWorkItems(new AdoWorkItemQuery { ProjectId = project.Id }));
+        Assert.Empty(ado.GetIterations(project.Id));
     }
 
     [Fact]
@@ -227,11 +256,13 @@ public sealed class AdoCatalogTests
 
         Assert.False(result.Ok);
         Assert.Contains("连接未配置", result.Message);
+        Assert.Contains("断开连接", result.Message);
         Assert.False(host.Store.GetAdoProject(project.Id)!.LastSyncOk);
+        Assert.Contains("断开连接", host.Store.GetAdoProject(project.Id)!.LastSyncMessage);
     }
 
     [Fact]
-    public async Task ChangeState_OnNetworkFailure_QueuesAndRetriesLater()
+    public async Task AutoSyncLoop_RefreshesEveryProject_AndMarksDisconnectedOnFailure()
     {
         using var host = new TestHost();
         var ado = CreateService(host);
@@ -241,24 +272,25 @@ public sealed class AdoCatalogTests
             CollectionUrl = "http://ado.local:8080/Utilities",
             Pat = "pat",
         });
-        var project = NewProject(host, "ado-p1", "Demo");
-        host.Store.ApplyAdoSnapshot(project.Id,
-            [WorkItem("1", "离线改状态", "Task", "新建", null, 3, null)], DateTime.UtcNow);
-        var item = ado.QueryWorkItems(new AdoWorkItemQuery { ProjectId = project.Id }).Single();
+        var fresh = NewProject(host, "ado-p1", "Fresh");
+        var stale = NewProject(host, "ado-p2", "Stale");
+        host.Store.TouchAdoProjectSync(fresh.Id, true, "ok", DateTime.UtcNow);
+        host.Store.TouchAdoProjectSync(stale.Id, false, "断开连接", DateTime.UtcNow.AddHours(-1));
 
-        var result = await ado.ChangeStateAsync(item.Id!, "已关闭");
+        using var loop = new AdoAutoSyncLoop(ado);
 
-        Assert.True(result.Queued);
-        var queued = host.Store.GetAdoWorkItem(item.Id!)!;
-        Assert.Equal("pending", queued.SyncState);
-        Assert.Equal("已关闭", queued.PendingState);
+        // 普通 tick 遵守刷新间隔：刚同步过的项目不重复请求。
+        await loop.TickAsync();
+        Assert.True(host.Store.GetAdoProject(fresh.Id)!.LastSyncOk);
 
-        var pushed = await ado.PushDueStatesAsync();
-        Assert.Equal(1, pushed);
-        var retried = host.Store.GetAdoWorkItem(item.Id!)!;
-        Assert.Equal(1, retried.SyncAttempts);
-        Assert.NotNull(retried.NextRetryAt);
-        Assert.Equal("pending", retried.SyncState);
+        // 强制 tick（启动首轮）即使项目刚同步过也会访问云端；连接失败后标记断开连接。
+        await loop.TickAsync(force: true);
+        var failedFresh = host.Store.GetAdoProject(fresh.Id)!;
+        var failedStale = host.Store.GetAdoProject(stale.Id)!;
+        Assert.False(failedFresh.LastSyncOk);
+        Assert.Contains("断开连接", failedFresh.LastSyncMessage);
+        Assert.False(failedStale.LastSyncOk);
+        Assert.Contains("断开连接", failedStale.LastSyncMessage);
     }
 
     private static AdoService CreateService(TestHost host)

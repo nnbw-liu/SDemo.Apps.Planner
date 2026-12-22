@@ -234,7 +234,7 @@ internal sealed class HubServer : IAsyncDisposable
             {
                 id = "tasks",
                 displayName = "任务",
-                description = "未完成任务、优先级 / 截止排序、项目迭代筛选",
+                description = "本地任务与 ADO 云端工作项（迭代 / 任务 / Bug），支持云端写回",
                 entry = "/widgets/tasks",
                 size = new { width = 480, height = 680 },
                 minSize = new { width = 360, height = 420 },
@@ -306,7 +306,7 @@ internal sealed class HubServer : IAsyncDisposable
                 {
                     ["id"] = "tasks",
                     ["displayName"] = "任务",
-                    ["description"] = "未完成任务、优先级 / 截止排序、项目迭代筛选",
+                    ["description"] = "本地任务与 ADO 云端工作项（迭代 / 任务 / Bug），支持云端写回",
                     ["entry"] = "/widgets/tasks",
                     ["size"] = new JsonObject { ["width"] = 480, ["height"] = 680 },
                     ["minSize"] = new JsonObject { ["width"] = 360, ["height"] = 420 },

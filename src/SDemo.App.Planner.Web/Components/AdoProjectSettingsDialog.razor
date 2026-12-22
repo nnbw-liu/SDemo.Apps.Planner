@@ -8,6 +8,19 @@
                 <dd>@Project.AdoProject</dd>
             </div>
             <div>
+                <dt>连接状态</dt>
+                <dd>
+                    @if (Project.IsConnected)
+                    {
+                        <span class="ado-conn-pill is-connected">已连接</span>
+                    }
+                    else
+                    {
+                        <span class="ado-conn-pill is-disconnected">断开连接</span>
+                    }
+                </dd>
+            </div>
+            <div>
                 <dt>指派人</dt>
                 <dd>@(string.IsNullOrWhiteSpace(Project.AssignedTo) ? "全部" : Project.AssignedTo)</dd>
             </div>
@@ -16,8 +29,8 @@
                 <dd>@(Project.IterationPaths.Count == 0 ? "全部" : $"{Project.IterationPaths.Count} 个节点")</dd>
             </div>
             <div>
-                <dt>工作项</dt>
-                <dd>@Project.WorkItemCount 条</dd>
+                <dt>迭代 / 工作项</dt>
+                <dd>@Project.IterationCount 个迭代 · @Project.WorkItemCount 条工作项</dd>
             </div>
             <div>
                 <dt>上次同步</dt>
@@ -25,13 +38,7 @@
             </div>
         </dl>
 
-        <div class="toggle-row">
-            <span>后台自动获取</span>
-            <label class="toggle">
-                <input type="checkbox" checked="@_autoFetch" @onchange="e => _autoFetch = e.Value is true" />
-                <span class="toggle-track"></span>
-            </label>
-        </div>
+        <p class="settings-footnote">ADO 项目会自动刷新以保持与云端一致；打开详情可改状态、编辑字段与上传附件，写入直接落 Azure DevOps。</p>
 
         @if (!string.IsNullOrWhiteSpace(Project.LastSyncMessage))
         {
@@ -40,13 +47,12 @@
 
         @if (_confirmRemove)
         {
-            <p class="form-error">再点一次「移除项目」会把本地缓存的这个 ADO 项目和它下面的工作项一起软删，7 天内可恢复。</p>
+            <p class="form-error">再点一次「移除项目」会把本地缓存的这个 ADO 项目和它下面的迭代、工作项一起清理，7 天内可恢复。</p>
         }
     </ChildContent>
     <Footer>
         <button class="btn btn-ghost" @onclick="Close">关闭</button>
         <button class="btn btn-ghost danger" @onclick="Remove">@(_confirmRemove ? "确认移除" : "移除项目")</button>
-        <button class="btn btn-primary" @onclick="Save" disabled="@_busy">@(_busy ? "保存中…" : "保存")</button>
     </Footer>
 </Modal>
 
@@ -60,26 +66,7 @@
     [Parameter]
     public EventCallback OnChanged { get; set; }
 
-    private bool _autoFetch;
     private bool _confirmRemove;
-    private bool _busy;
-
-    protected override void OnInitialized() => _autoFetch = Project.AutoFetch;
-
-    private void Save()
-    {
-        _busy = true;
-        try
-        {
-            Ado.SetProjectAutoFetch(Project.Id, _autoFetch);
-            _ = OnChanged.InvokeAsync();
-            _ = OnClose.InvokeAsync();
-        }
-        finally
-        {
-            _busy = false;
-        }
-    }
 
     private void Remove()
     {

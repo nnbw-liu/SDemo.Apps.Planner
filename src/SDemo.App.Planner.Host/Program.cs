@@ -120,7 +120,7 @@ internal static class Program
         // 后台把 Planner 的 sdemo.kb 链接登记到 KB；KB 未启动时自动跳过，稍后重试。
         using var kbRefSync = new KbRefSyncLoop(store, PlannerLog.Info);
 
-        // v0.11：ADO 独立目录 + 离线状态回写 + 项目自动获取；headless 也跑。
+        // v0.12：ADO 独立云端目录（项目 / 迭代 / 任务 / Bug）+ 持续刷新 + 云端写回；headless 也跑。
         var http = new HttpClient { Timeout = TimeSpan.FromSeconds(60) };
         var adoClient = new AdoClient(http);
         var adoService = new AdoService(store, adoClient);

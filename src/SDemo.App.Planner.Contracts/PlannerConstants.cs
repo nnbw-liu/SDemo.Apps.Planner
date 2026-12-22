@@ -7,7 +7,7 @@ namespace SDemo.App.Planner.Contracts;
 public static class PlannerConstants
 {
     public const string AppId = "sdemo.planner";
-    public const string AppVersion = "0.11.0";
+    public const string AppVersion = "0.12.0";
 
     /// <summary>外部来源标识；目前只有 Azure DevOps。</summary>
     public const string AdoSource = "azure-devops";
@@ -18,6 +18,9 @@ public static class PlannerConstants
 
     /// <summary>与 DesktopAgent 的 TodoItem.MaxContentChars 对齐。</summary>
     public const int MaxTitleChars = 200;
+
+    /// <summary>Azure DevOps 工作项 System.Title 的字段上限。</summary>
+    public const int AdoMaxTitleChars = 255;
 
     /// <summary>备注上限：防止上下文与文件体积爆掉。</summary>
     public const int MaxNotesChars = 4000;

@@ -1,6 +1,7 @@
 @inject AdoService Ado
+@inject PlannerUi Ui
 
-<Modal Title="@_item.Title" Eyebrow="ADO 工作项" SizeClass="modal-md" OnClose="Close">
+<Modal Title="@_item.Title" Eyebrow="ADO 工作项 · 云端同步" SizeClass="modal-md" OnClose="Close">
     <ChildContent>
         <div class="ado-detail-head">
             <span class="task-state @StateClass(_item.State)" title="云端状态">
@@ -9,13 +10,13 @@
             </span>
             <span class="ado-chip">#@_item.ExternalId</span>
             <span class="ado-detail-type">@_item.Type</span>
-            @if (_item.SyncState == "failed")
+            @if (_connected)
             {
-                <span class="ado-sync-chip failed" title="@_item.SyncError">同步失败</span>
+                <span class="ado-conn-pill is-connected">已连接</span>
             }
-            else if (!string.IsNullOrWhiteSpace(_item.PendingState))
+            else
             {
-                <span class="ado-sync-chip" title="@_item.SyncError">待同步 → @_item.PendingState</span>
+                <span class="ado-conn-pill is-disconnected">断开连接</span>
             }
             @if (!string.IsNullOrWhiteSpace(_item.Url))
             {
@@ -29,9 +30,17 @@
         {
             <p class="settings-footnote">正在从云端刷新…</p>
         }
+        else if (_error is not null)
+        {
+            <p class="form-error">@_error</p>
+        }
         else if (_note is not null)
         {
             <p class="ado-offline-note">@_note</p>
+        }
+        else if (!_connected)
+        {
+            <p class="ado-offline-note">断开连接：当前显示最近一次从云端同步的缓存，写入操作需要先恢复连接。</p>
         }
 
         <dl class="detail-grid">
@@ -64,7 +73,11 @@
                 <dd>@(_item.ChangedAt is { } changed ? changed.ToLocalTime().ToString("yyyy-MM-dd HH:mm") : "—")</dd>
             </div>
             <div>
-                <dt>本地缓存 rev</dt>
+                <dt>最后同步</dt>
+                <dd>@(_item.LastFetchedAt is { } fetched ? fetched.ToLocalTime().ToString("yyyy-MM-dd HH:mm") : "—")</dd>
+            </div>
+            <div>
+                <dt>云端 rev</dt>
                 <dd>@_item.Rev</dd>
             </div>
         </dl>
@@ -73,7 +86,7 @@
             <span class="eyebrow">云端状态</span>
             @if (_states.Count == 0)
             {
-                <p class="settings-footnote">这个工作项类型还没有读取到可用状态；刷新后会重试。</p>
+                <p class="settings-footnote">这个工作项类型还没有读取到云端状态目录；刷新项目后会重试。</p>
             }
             else
             {
@@ -81,33 +94,130 @@
                     @foreach (var state in _states.OrderBy(s => s.Sort))
                     {
                         var target = state.Name;
-                        <button class="ado-state-btn @(_item.State == target ? "active" : "")"
-                                style="--state-color:@(state.Color ?? StateColor(target))"
-                                disabled="@_busy"
+                        <button type="button" class="ado-state-btn @(_item.State == target ? "active" : "")"
+                                style="--state-color:@(state.Color ?? "#8A93A6")"
+                                disabled="@(_busy || _refreshing)"
                                 @onclick="() => ChangeStateAsync(target)">
                             @target
                         </button>
                     }
                 </div>
-                <p class="settings-footnote">状态直接使用 ADO 工作项类型的标准；断网时会排队，联网后自动回写。</p>
+                <p class="settings-footnote">点状态会直接写入 Azure DevOps；成功后才更新本地缓存，失败不会改缓存。</p>
             }
         </section>
 
-        @if (!string.IsNullOrWhiteSpace(_item.Notes))
-        {
-            <section class="task-detail-section">
-                <div class="task-detail-section-head">
-                    <span class="eyebrow">描述（云端）</span>
+        <section class="ado-edit-section">
+            <span class="eyebrow">编辑云端字段</span>
+            <label class="field field-full">
+                <span>标题</span>
+                <input class="input" @bind="_editTitle" @bind:event="oninput"
+                       disabled="@(_busy || _refreshing)" />
+            </label>
+            <label class="field field-full">
+                <span>说明（写入 ADO Description）</span>
+                <textarea class="input ado-edit-notes" rows="5"
+                          @bind="_editNotes" @bind:event="oninput"
+                          placeholder="填写工作项说明；保存时转为 ADO HTML 描述"
+                          disabled="@(_busy || _refreshing)"></textarea>
+            </label>
+            <div class="field-row">
+                <label class="field">
+                    <span>优先级</span>
+                    <SelectBox TValue="int"
+                               Value="_editPriority"
+                               ValueChanged="value => _editPriority = value"
+                               Options="PriorityOptions"
+                               Disabled="@(_busy || _refreshing)" />
+                </label>
+                <label class="field">
+                    <span>指派给</span>
+                    <input class="input" @bind="_editAssignedTo" @bind:event="oninput"
+                           placeholder="留空表示未指派"
+                           disabled="@(_busy || _refreshing)" />
+                </label>
+            </div>
+            <div class="field-row">
+                <label class="field">
+                    <span>迭代路径</span>
+                    <input class="input" @bind="_editIterationPath" @bind:event="oninput"
+                           placeholder="例如 项目\3.0.1"
+                           disabled="@(_busy || _refreshing)" />
+                </label>
+                <label class="field">
+                    <span>标签</span>
+                    <input class="input" @bind="_editTags" @bind:event="oninput"
+                           placeholder="分号分隔，例如 前端;高优"
+                           disabled="@(_busy || _refreshing)" />
+                </label>
+            </div>
+            <div class="ado-edit-actions">
+                <button type="button" class="btn btn-primary btn-sm"
+                        @onclick="SaveFieldsAsync"
+                        disabled="@(_busy || _refreshing || string.IsNullOrWhiteSpace(_editTitle))">
+                    @(_busy ? "写入中…" : "保存到云端")
+                </button>
+                <button type="button" class="btn btn-ghost btn-sm"
+                        @onclick="ResetEditsFromItem"
+                        disabled="@(_busy || _refreshing)">
+                    还原
+                </button>
+                <span class="settings-footnote">只 PATCH 变更过的字段并带最新 rev；失败不会改本地缓存。</span>
+            </div>
+        </section>
+
+        <section class="task-detail-section">
+            <div class="attach-head">
+                <div class="attach-head-text">
+                    <span class="eyebrow">云端附件</span>
+                    <span class="attach-count">@AttachmentCountText</span>
                 </div>
-                <div class="markdown-body">
-                    <MarkdownView Text="@_item.Notes" />
-                </div>
-            </section>
-        }
+                <label class="btn btn-ghost btn-sm attach-pick @(_uploading ? "is-busy" : "")"
+                       aria-disabled="@(_uploading || _busy || _refreshing)">
+                    <Icon Name="upload" Size="14" /> @(_uploading ? "上传中…" : "上传附件")
+                    <InputFile @key="_uploadInputKey"
+                               class="attach-pick-input"
+                               OnChange="OnAttachmentPicked"
+                               disabled="@(_uploading || _busy || _refreshing)" />
+                </label>
+            </div>
+
+            @if (_attachmentError is not null)
+            {
+                <p class="attach-error">@_attachmentError</p>
+            }
+
+            @if (_item.Attachments.Count == 0)
+            {
+                <p class="attach-empty">
+                    还没有云端附件。点「上传附件」会直接写入 Azure DevOps；单文件上限 @MaxMegabytes MB。
+                </p>
+            }
+            else
+            {
+                <ul class="attach-list">
+                    @foreach (var attachment in _item.Attachments)
+                    {
+                        <li class="attach-row">
+                            <span class="attach-icon"><Icon Name="file" Size="16" /></span>
+                            <span class="attach-name attach-name-static" title="@(attachment.Comment ?? attachment.Name)">@attachment.Name</span>
+                            @if (!string.IsNullOrWhiteSpace(attachment.Comment)
+                                 && !string.Equals(attachment.Comment, attachment.Name, StringComparison.Ordinal))
+                            {
+                                <span class="attach-meta">@attachment.Comment</span>
+                            }
+                            else
+                            {
+                                <span class="attach-meta">云端附件</span>
+                            }
+                        </li>
+                    }
+                </ul>
+            }
+        </section>
     </ChildContent>
     <Footer>
         <button class="btn btn-ghost" @onclick="Close">关闭</button>
-        <button class="btn" @onclick="RefreshAsync" disabled="@_refreshing || _busy">
+        <button class="btn" @onclick="RefreshAsync" disabled="@(_refreshing || _busy)">
             <Icon Name="repeat" Size="14" /> @(_refreshing ? "刷新中…" : "从云端刷新")
         </button>
     </Footer>
@@ -126,16 +236,45 @@
     [Parameter]
     public EventCallback OnChanged { get; set; }
 
+    private static readonly IReadOnlyList<SelectOption<int>> PriorityOptions =
+    [
+        new(1, "P1 · 最高"),
+        new(2, "P2 · 高"),
+        new(3, "P3 · 中"),
+        new(4, "P4 · 低"),
+    ];
+
     private AdoWorkItemDto _item = default!;
     private IReadOnlyList<AdoStateDto> _states = [];
     private bool _refreshing;
     private bool _busy;
+    private bool _uploading;
+    private bool _connected;
+    private int _uploadInputKey;
     private string? _note;
+    private string? _error;
+    private string? _attachmentError;
+    private string _editTitle = string.Empty;
+    private string _editNotes = string.Empty;
+    private int _editPriority = 2;
+    private string _editAssignedTo = string.Empty;
+    private string _editIterationPath = string.Empty;
+    private string _editTags = string.Empty;
+
+    private static long MaxBytes => PlannerConstants.MaxAttachmentBytes;
+
+    private static int MaxMegabytes => (int)(MaxBytes / (1024 * 1024));
+
+    private string AttachmentCountText => _item.Attachments.Count == 0
+        ? "还没有附件"
+        : $"{_item.Attachments.Count} 个";
 
     protected override void OnInitialized()
     {
         _item = WorkItem;
+        _connected = Project.IsConnected;
         _states = Ado.GetStates(Project.Id, WorkItem.Type);
+        ResetEditsFromItem();
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -155,23 +294,29 @@
 
         _refreshing = true;
         _note = null;
+        _error = null;
+        _attachmentError = null;
         try
         {
             var result = await Ado.RefreshWorkItemAsync(_item.Id);
-            if (result.Ok)
+            if (result.Ok && result.WorkItem is not null)
             {
-                _item = Ado.GetWorkItem(_item.Id) ?? result.WorkItem ?? _item;
-                _states = await Ado.RefreshStatesAsync(Project.Id, _item.Type);
-                _ = OnChanged.InvokeAsync();
+                _item = result.WorkItem;
+                _connected = true;
+                ResetEditsFromItem();
             }
             else
             {
                 _note = result.Message;
+                _connected = Ado.GetProject(Project.Id)?.IsConnected ?? false;
             }
+
+            _ = OnChanged.InvokeAsync();
         }
         catch (Exception ex)
         {
-            _note = $"刷新失败，继续使用本地缓存：{ex.Message}";
+            _note = $"断开连接：{ex.Message}";
+            _connected = false;
         }
         finally
         {
@@ -181,13 +326,15 @@
 
     private async Task ChangeStateAsync(string state)
     {
-        if (_busy || string.IsNullOrWhiteSpace(_item.Id) || string.Equals(_item.State, state, StringComparison.Ordinal))
+        if (_busy || _refreshing || string.IsNullOrWhiteSpace(_item.Id)
+            || string.Equals(_item.State, state, StringComparison.Ordinal))
         {
             return;
         }
 
         _busy = true;
         _note = null;
+        _error = null;
         try
         {
             var result = await Ado.ChangeStateAsync(_item.Id, state);
@@ -196,24 +343,145 @@
                 _item = result.WorkItem;
             }
 
-            _note = result.Queued
-                ? "当前连不上 ADO，状态已排队；联网后会自动重试。"
-                : result.Ok ? null : result.Message;
-            if (result.Ok && !result.Queued)
+            _connected = Ado.GetProject(Project.Id)?.IsConnected ?? _connected;
+            if (result.Ok)
             {
-                _states = Ado.GetStates(Project.Id, _item.Type);
+                Ui.Toast(result.Message);
+            }
+            else
+            {
+                _error = result.Message;
             }
 
             _ = OnChanged.InvokeAsync();
         }
         catch (Exception ex)
         {
-            _note = $"状态没有改成：{ex.Message}";
+            _error = $"状态没有改成：{ex.Message}";
         }
         finally
         {
             _busy = false;
         }
+    }
+
+    private async Task SaveFieldsAsync()
+    {
+        if (_busy || _refreshing || string.IsNullOrWhiteSpace(_item.Id))
+        {
+            return;
+        }
+
+        _busy = true;
+        _note = null;
+        _error = null;
+        try
+        {
+            var result = await Ado.UpdateWorkItemAsync(_item.Id, new AdoWorkItemEditInput
+            {
+                Title = _editTitle,
+                Notes = _editNotes,
+                AdoPriority = _editPriority,
+                AssignedTo = _editAssignedTo,
+                IterationPath = _editIterationPath,
+                Tags = _editTags,
+            });
+            if (result.WorkItem is not null)
+            {
+                _item = result.WorkItem;
+            }
+
+            _connected = Ado.GetProject(Project.Id)?.IsConnected ?? _connected;
+            if (result.Ok)
+            {
+                ResetEditsFromItem();
+                Ui.Toast(result.Message);
+            }
+            else
+            {
+                _error = result.Message;
+            }
+
+            _ = OnChanged.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            _error = $"保存失败：{ex.Message}";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task OnAttachmentPicked(InputFileChangeEventArgs e)
+    {
+        if (_uploading || _busy || _refreshing || e.FileCount == 0 || string.IsNullOrWhiteSpace(_item.Id))
+        {
+            return;
+        }
+
+        _attachmentError = null;
+        _error = null;
+        _note = null;
+        var file = e.File;
+        if (file.Size > MaxBytes)
+        {
+            _attachmentError = $"单个附件不能超过 {MaxMegabytes} MB，这个文件是 {file.Size / (1024.0 * 1024.0):0.#} MB。";
+            _uploadInputKey++;
+            return;
+        }
+
+        if (file.Size == 0)
+        {
+            _attachmentError = "不能上传空文件。";
+            _uploadInputKey++;
+            return;
+        }
+
+        _uploading = true;
+        try
+        {
+            await using var input = file.OpenReadStream(MaxBytes);
+            using var buffer = new MemoryStream();
+            await input.CopyToAsync(buffer);
+            var result = await Ado.UploadAttachmentAsync(_item.Id, file.Name, buffer.ToArray());
+            if (result.WorkItem is not null)
+            {
+                _item = result.WorkItem;
+            }
+
+            _connected = Ado.GetProject(Project.Id)?.IsConnected ?? _connected;
+            if (result.Ok)
+            {
+                Ui.Toast(result.Message);
+            }
+            else
+            {
+                _attachmentError = result.Message;
+            }
+
+            _ = OnChanged.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            _attachmentError = $"上传失败：{ex.Message}";
+        }
+        finally
+        {
+            _uploading = false;
+            _uploadInputKey++;
+        }
+    }
+
+    private void ResetEditsFromItem()
+    {
+        _editTitle = _item.Title;
+        _editNotes = _item.Notes ?? string.Empty;
+        _editPriority = _item.AdoPriority is >= 1 and <= 4 ? _item.AdoPriority.Value : 2;
+        _editAssignedTo = _item.AssignedTo ?? string.Empty;
+        _editIterationPath = _item.IterationPath ?? string.Empty;
+        _editTags = _item.Tags ?? string.Empty;
     }
 
     private void Close() => _ = OnClose.InvokeAsync();
@@ -227,16 +495,5 @@
         "已关闭" or "Closed" or "Done" or "Completed" => "state-closed",
         "已删除" or "Removed" or "Canceled" => "state-canceled",
         _ => "state-open",
-    };
-
-    private static string StateColor(string state) => state switch
-    {
-        "新建" or "New" or "To Do" or "Proposed" => "#8A93A6",
-        "活动" or "Active" or "In Progress" or "Doing" or "Committed" => "#4C8DFF",
-        "已解决" or "Resolved" => "#3FB984",
-        "已验证" or "Verified" => "#2E9E76",
-        "已关闭" or "Closed" or "Done" or "Completed" => "#6B7280",
-        "已删除" or "Removed" or "Canceled" => "#D9534F",
-        _ => "#8A93A6",
     };
 }

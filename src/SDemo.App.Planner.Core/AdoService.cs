@@ -5,8 +5,9 @@ using SDemo.App.Planner.Storage;
 namespace SDemo.App.Planner.Core;
 
 /// <summary>
-/// ADO 独立目录服务：连接设置、云端项目、工作项、动态状态、自动获取与离线状态回写。
-/// 这里不碰本地 <c>project</c> / <c>todo</c>，两边只在 UI 上并列展示。
+/// ADO 独立云端目录服务：连接设置、云端项目 / 迭代 / 工作项 / 动态状态、持续刷新与云端写入
+/// （改状态、编辑字段、上传附件）。不写本地 <c>project</c> / <c>todo</c>；写入只在云端成功后
+/// 更新本地缓存，失败不乐观改缓存；连不上云端时把项目标记为断开连接。
 /// </summary>
 public sealed class AdoService
 {
@@ -16,6 +17,7 @@ public sealed class AdoService
     private const string AutoEnabledKey = "ado.autoFetch.enabled";
     private const string AutoIntervalKey = "ado.autoFetch.intervalMinutes";
     private const string AutoTimeoutKey = "ado.autoFetch.timeoutSeconds";
+    private const string NotifyUpdatesKey = "ado.notifyUpdates";
 
     private readonly PlannerStore _store;
     private readonly AdoClient _client;
@@ -24,6 +26,21 @@ public sealed class AdoService
     {
         _store = store;
         _client = client;
+    }
+
+    /// <summary>云端目录或连接状态变化；后台刷新完成后由页面订阅并重绘。</summary>
+    public event EventHandler? Changed;
+
+    private void NotifyChanged()
+    {
+        try
+        {
+            Changed?.Invoke(this, EventArgs.Empty);
+        }
+        catch
+        {
+            // 订阅方异常不影响同步。
+        }
     }
 
     // ── 连接设置 ───────────────────────────────────────────────────────────
@@ -63,19 +80,31 @@ public sealed class AdoService
         }
 
         _store.SetSettings(values, NowUtc());
-        return GetConnection();
+        var connection = GetConnection();
+        if (!connection.Enabled || string.IsNullOrWhiteSpace(connection.CollectionUrl) || !connection.HasPat)
+        {
+            _store.SetAllAdoProjectsConnection(
+                false,
+                "断开连接：Azure DevOps 未启用或连接未配置完整",
+                NowUtc());
+        }
+
+        NotifyChanged();
+        return connection;
     }
 
     public AdoAutoFetchSettingsDto GetAutoFetchSettings()
     {
         var settings = _store.GetSettings("ado.");
-        var interval = ParseInt(Setting(settings, AutoIntervalKey), 15);
+        var interval = ParseInt(Setting(settings, AutoIntervalKey), 5);
         var timeout = ParseInt(Setting(settings, AutoTimeoutKey), 8);
         return new AdoAutoFetchSettingsDto
         {
-            Enabled = Setting(settings, AutoEnabledKey) == "true",
-            IntervalMinutes = Math.Clamp(interval, 5, 120),
+            // ADO 内容必须随时与云端一致：自动刷新始终开启，不再提供总开关。
+            Enabled = true,
+            IntervalMinutes = Math.Clamp(interval, 1, 120),
             TimeoutSeconds = Math.Clamp(timeout, 3, 60),
+            NotifyUpdates = Setting(settings, NotifyUpdatesKey) != "false",
         };
     }
 
@@ -83,9 +112,10 @@ public sealed class AdoService
     {
         var values = new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            [AutoEnabledKey] = input.Enabled ? "true" : "false",
-            [AutoIntervalKey] = Math.Clamp(input.IntervalMinutes, 5, 120).ToString(CultureInfo.InvariantCulture),
+            [AutoEnabledKey] = "true",
+            [AutoIntervalKey] = Math.Clamp(input.IntervalMinutes, 1, 120).ToString(CultureInfo.InvariantCulture),
             [AutoTimeoutKey] = Math.Clamp(input.TimeoutSeconds, 3, 60).ToString(CultureInfo.InvariantCulture),
+            [NotifyUpdatesKey] = input.NotifyUpdates ? "true" : "false",
         };
         _store.SetSettings(values, NowUtc());
         return GetAutoFetchSettings();
@@ -97,7 +127,18 @@ public sealed class AdoService
     {
         var (url, pat) = RequireConnection();
         using var cts = TimeoutToken(ct);
-        return await _client.TestConnectionAsync(url, pat, cts.Token);
+        var result = await _client.TestConnectionAsync(url, pat, cts.Token);
+        if (result.Ok)
+        {
+            _store.SetAllAdoProjectsConnection(true, null, NowUtc());
+        }
+        else
+        {
+            _store.SetAllAdoProjectsConnection(false, DisconnectMessage(result.Message), NowUtc());
+        }
+
+        NotifyChanged();
+        return result;
     }
 
     public async Task<AdoProjectsResultDto> ListCloudProjectsAsync(CancellationToken ct = default)
@@ -135,7 +176,11 @@ public sealed class AdoService
     public void SetProjectAutoFetch(string id, bool autoFetch)
         => _store.SetAdoProjectAutoFetch(id, autoFetch, NowUtc());
 
-    public void RemoveProject(string id) => _store.SoftDeleteAdoProject(id, NowUtc());
+    public void RemoveProject(string id)
+    {
+        _store.SoftDeleteAdoProject(id, NowUtc());
+        NotifyChanged();
+    }
 
     public async Task<AdoProjectSyncResultDto> AddProjectAsync(
         AdoProjectInput input,
@@ -176,7 +221,7 @@ public sealed class AdoService
             row.AssignedTo = NullIfEmpty(input.AssignedTo);
             row.IterationPathsJson = SerializePaths(input.IterationPaths);
             row.SkipClosed = input.SkipClosed;
-            row.AutoFetch = input.AutoFetch;
+            row.AutoFetch = true;
             row.UpdatedAt = now;
             row.DeletedAt = null;
             if (existing is null)
@@ -190,9 +235,10 @@ public sealed class AdoService
 
             var warnings = new List<string>();
             var states = await SyncStatesCoreAsync(row, snapshot.WorkItems, warnings, cts.Token);
-            var applied = _store.ApplyAdoSnapshot(row.Id, snapshot.WorkItems, NowUtc());
+            var applied = _store.ApplyAdoSnapshot(row.Id, snapshot.WorkItems, snapshot.Iterations, NowUtc());
             var syncedAt = NowUtc();
             _store.TouchAdoProjectSync(row.Id, true, $"首次同步 {snapshot.WorkItems.Count} 条工作项", syncedAt);
+            NotifyChanged();
             return new AdoProjectSyncResultDto
             {
                 Ok = true,
@@ -219,7 +265,8 @@ public sealed class AdoService
     public async Task<AdoProjectSyncResultDto> SyncProjectAsync(
         string id,
         CancellationToken ct = default,
-        bool notifyFailure = true)
+        bool notifyFailure = true,
+        bool notifyUpdates = true)
     {
         var row = _store.GetAdoProject(id);
         if (row is null)
@@ -240,13 +287,21 @@ public sealed class AdoService
             var snapshot = await _client.FetchAsync(url, row.AdoProject, pat, options, cts.Token);
             var warnings = new List<string>();
             var states = await SyncStatesCoreAsync(row, snapshot.WorkItems, warnings, cts.Token);
-            var applied = _store.ApplyAdoSnapshot(row.Id, snapshot.WorkItems, NowUtc());
+            var applied = _store.ApplyAdoSnapshot(row.Id, snapshot.WorkItems, snapshot.Iterations, NowUtc());
             var syncedAt = NowUtc();
             _store.TouchAdoProjectSync(
                 row.Id,
                 true,
-                $"同步 {snapshot.WorkItems.Count} 条工作项",
+                $"已连接 · 同步 {snapshot.WorkItems.Count} 条工作项",
                 syncedAt);
+            if (notifyUpdates
+                && GetAutoFetchSettings().NotifyUpdates
+                && (applied.Created > 0 || applied.Updated > 0))
+            {
+                AddUpdateEvent(row.Id, row.DisplayName, applied.Created, applied.Updated);
+            }
+
+            NotifyChanged();
             return new AdoProjectSyncResultDto
             {
                 Ok = true,
@@ -262,27 +317,44 @@ public sealed class AdoService
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            var message = "连接 Azure DevOps 超时，继续使用本地数据。";
+            var message = DisconnectMessage("连接 Azure DevOps 超时");
             _store.TouchAdoProjectSync(row.Id, false, message, NowUtc());
             if (notifyFailure)
             {
                 AddFailureEvent(row.Id, null, "pull", message);
             }
 
+            NotifyChanged();
             return Failure(message);
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or PlannerException)
         {
-            var message = ex is PlannerException ? ex.Message : $"连不上 Azure DevOps：{ex.Message}，继续使用本地数据。";
+            var reason = ex is PlannerException ? ex.Message : $"连不上 Azure DevOps：{ex.Message}";
+            var message = DisconnectMessage(reason);
             _store.TouchAdoProjectSync(row.Id, false, message, NowUtc());
             if (notifyFailure)
             {
                 AddFailureEvent(row.Id, null, "pull", message);
             }
 
+            NotifyChanged();
             return Failure(message);
         }
     }
+
+    /// <summary>读取已从云端同步下来的迭代目录（按云端树顺序）。</summary>
+    public IReadOnlyList<AdoIterationDto> GetIterations(string projectId)
+        => _store.QueryAdoIterations(projectId)
+            .Select(row => new AdoIterationDto
+            {
+                ExternalId = row.ExternalId,
+                Path = row.Path,
+                ParentPath = row.ParentPath,
+                Name = row.Name,
+                StartAt = ToOffset(row.StartAt),
+                EndAt = ToOffset(row.EndAt),
+            })
+            .ToList();
 
     // ── ADO 工作项 ─────────────────────────────────────────────────────────
 
@@ -339,7 +411,7 @@ public sealed class AdoService
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or PlannerException)
         {
-            // 离线优先：保留缓存，详情仍可切换已有状态。
+            // 端点失败时保留状态目录缓存，详情仍可展示。
         }
 
         return GetStates(projectId, workItemType);
@@ -360,28 +432,34 @@ public sealed class AdoService
             var item = await _client.FetchWorkItemAsync(url, pat, ParseId(row.ExternalId), cts.Token);
             if (item is null)
             {
-                return WorkItemFailure("云端找不到这条工作项，可能已被删除。");
+                var missing = "云端找不到这条工作项，可能已被删除。";
+                _store.SetAdoProjectConnection(row.AdoProjectId, true, missing, NowUtc());
+                NotifyChanged();
+                return WorkItemFailure(missing);
             }
 
             _store.ApplyAdoWorkItem(row.AdoProjectId, item, NowUtc());
+            _store.SetAdoProjectConnection(row.AdoProjectId, true, null, NowUtc());
+            NotifyChanged();
             var saved = _store.GetAdoWorkItem(row.Id);
             return new AdoWorkItemStateResultDto
             {
                 Ok = true,
                 Message = "已从云端刷新。",
-                WorkItem = saved is null ? item : MapWorkItem(saved),
+                WorkItem = saved is null ? item : WithId(item, saved),
             };
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            return WorkItemFailure("刷新超时，继续使用本地数据。");
+            return MarkDisconnectedFailure(row, "连接 Azure DevOps 超时");
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or PlannerException)
         {
-            return WorkItemFailure(ex is PlannerException ? ex.Message : $"连不上 Azure DevOps：{ex.Message}，继续使用本地数据。");
+            return MarkDisconnectedFailure(row, ex is PlannerException ? ex.Message : $"连不上 Azure DevOps：{ex.Message}");
         }
     }
 
+    /// <summary>把云端状态写回 ADO：先 GET 最新 rev，再 PATCH System.State；只有成功后才改缓存。</summary>
     public async Task<AdoWorkItemStateResultDto> ChangeStateAsync(
         string id,
         string state,
@@ -393,10 +471,16 @@ public sealed class AdoService
             return WorkItemFailure("工作项不存在或已删除。");
         }
 
-        var allowed = _store.QueryAdoStates(row.AdoProjectId, row.Type);
-        if (allowed.Count > 0 && !allowed.Any(x => string.Equals(x.Name, state, StringComparison.OrdinalIgnoreCase)))
+        var target = (state ?? string.Empty).Trim();
+        if (target.Length == 0)
         {
-            return WorkItemFailure($"状态「{state}」不是云端允许的状态，请刷新后重试。");
+            return WorkItemFailure("请选择要写入云端的云端状态。");
+        }
+
+        var allowed = _store.QueryAdoStates(row.AdoProjectId, row.Type);
+        if (allowed.Count > 0 && !allowed.Any(x => string.Equals(x.Name, target, StringComparison.OrdinalIgnoreCase)))
+        {
+            return WorkItemFailure($"状态「{target}」不是云端允许的状态，请刷新后重试。");
         }
 
         using var cts = TimeoutToken(ct);
@@ -406,75 +490,299 @@ public sealed class AdoService
             var latest = await _client.FetchWorkItemAsync(url, pat, ParseId(row.ExternalId), cts.Token);
             if (latest is null)
             {
-                return WorkItemFailure("云端找不到这条工作项，可能已被删除。");
+                var missing = "云端找不到这条工作项，可能已被删除。";
+                _store.SetAdoProjectConnection(row.AdoProjectId, true, missing, NowUtc());
+                NotifyChanged();
+                return WorkItemFailure(missing);
             }
 
             var result = await _client.UpdateWorkItemStateAsync(
-                url, pat, ParseId(row.ExternalId), state, latest.Rev, cts.Token);
-            if (result.Ok)
+                url, pat, ParseId(row.ExternalId), target, latest.Rev, cts.Token);
+            if (!result.Ok)
             {
-                var rev = result.ExternalRev ?? latest.Rev;
-                _store.CompleteAdoStatePush(row.Id, state, rev, NowUtc());
-                var saved = _store.GetAdoWorkItem(row.Id) ?? row;
-                var updated = WithState(MapWorkItem(saved), state, rev);
-                return new AdoWorkItemStateResultDto
-                {
-                    Ok = true,
-                    Message = result.Message,
-                    WorkItem = updated,
-                };
+                // 云端明确拒绝（400/409）：连接正常，不做本地乐观修改。
+                _store.SetAdoProjectConnection(row.AdoProjectId, true, null, NowUtc());
+                NotifyChanged();
+                return WorkItemFailure(result.Message);
             }
 
-            if (result.Message.Contains("rev", StringComparison.OrdinalIgnoreCase)
-                || result.Message.Contains("刷新", StringComparison.Ordinal))
+            var rev = ResolveRev(result.ExternalRev, latest.Rev);
+            var written = CopyWorkItem(latest, rev, latest.Title, latest.Notes, latest.Reason,
+                latest.AssignedTo, latest.IterationPath, latest.AdoPriority, latest.Tags, target);
+            _store.ApplyAdoWorkItem(row.AdoProjectId, written, NowUtc());
+            _store.SetAdoProjectConnection(row.AdoProjectId, true, null, NowUtc());
+            NotifyChanged();
+            var saved = _store.GetAdoWorkItem(row.Id) ?? row;
+            return new AdoWorkItemStateResultDto
             {
-                _store.QueueAdoState(row.Id, state, result.Message, NowUtc());
-                return new AdoWorkItemStateResultDto
-                {
-                    Ok = false,
-                    Queued = true,
-                    Message = $"{result.Message} 已加入后台队列，联网后自动重试。",
-                    WorkItem = WithPending(MapWorkItem(row), state, result.Message),
-                };
-            }
-
-            return WorkItemFailure(result.Message);
+                Ok = true,
+                Message = result.Message,
+                WorkItem = WithId(written, saved),
+            };
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            return QueueState(row, state, "连接 Azure DevOps 超时");
+            return MarkDisconnectedFailure(row, "连接 Azure DevOps 超时");
         }
-        catch (PlannerException ex) when (ex.Code == ErrorCodes.AdoUnavailable)
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or PlannerException)
         {
-            return QueueState(row, state, ex.Message);
-        }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
-        {
-            return QueueState(row, state, $"连不上 Azure DevOps：{ex.Message}");
-        }
-        catch (PlannerException ex)
-        {
-            return WorkItemFailure(ex.Message);
+            return MarkDisconnectedFailure(row, ex is PlannerException ? ex.Message : $"连不上 Azure DevOps：{ex.Message}");
         }
     }
 
-    /// <summary>后台队列：把到期的状态回写逐条推送；单条失败按 1/5/15 分钟重试，三次后标记失败。</summary>
-    public async Task<int> PushDueStatesAsync(CancellationToken ct = default)
+    /// <summary>
+    /// 把标题 / 说明 / 优先级 / 指派 / 迭代 / 标签写回 ADO：只 PATCH 相对缓存实际变化的字段，
+    /// 带最新 rev；写入成功后才更新本地缓存，失败不改缓存。
+    /// </summary>
+    public async Task<AdoWorkItemStateResultDto> UpdateWorkItemAsync(
+        string id,
+        AdoWorkItemEditInput input,
+        CancellationToken ct = default)
     {
-        var due = _store.ListDueAdoStatePushes(NowUtc());
-        var processed = 0;
-        foreach (var row in due)
+        var row = _store.GetAdoWorkItem(id);
+        if (row is null)
         {
-            if (ct.IsCancellationRequested)
-            {
-                break;
-            }
-
-            processed++;
-            await PushOneAsync(row, ct);
+            return WorkItemFailure("工作项不存在或已删除。");
         }
 
-        return processed;
+        var title = (input.Title ?? string.Empty).Trim();
+        if (title.Length == 0)
+        {
+            return WorkItemFailure("标题不能为空。");
+        }
+
+        if (title.Length > PlannerConstants.AdoMaxTitleChars)
+        {
+            return WorkItemFailure($"标题不能超过 {PlannerConstants.AdoMaxTitleChars} 个字符。");
+        }
+
+        if (input.AdoPriority is < 1 or > 4)
+        {
+            return WorkItemFailure("优先级必须是 1–4。");
+        }
+
+        var notes = NormalizeOptional(input.Notes);
+        var assignedTo = NormalizeOptional(input.AssignedTo);
+        var iterationPath = NormalizeOptional(input.IterationPath) is { } rawIteration
+            ? AdoMapper.NormalizePath(rawIteration)
+            : null;
+        if (iterationPath is not null && iterationPath.Length == 0)
+        {
+            iterationPath = null;
+        }
+
+        var tags = NormalizeOptional(input.Tags);
+        var current = MapWorkItem(row);
+        var desiredPriority = input.AdoPriority ?? current.AdoPriority ?? 2;
+
+        var titleChanged = !string.Equals(title, current.Title, StringComparison.Ordinal);
+        var notesChanged = !string.Equals(notes ?? string.Empty, current.Notes ?? string.Empty, StringComparison.Ordinal);
+        var priorityChanged = desiredPriority != (current.AdoPriority ?? 2);
+        var assignedChanged = !string.Equals(assignedTo, current.AssignedTo, StringComparison.Ordinal);
+        var iterationChanged = !string.Equals(iterationPath, current.IterationPath, StringComparison.Ordinal);
+        var tagsChanged = !string.Equals(tags, current.Tags, StringComparison.Ordinal);
+
+        var changes = new List<AdoFieldUpdate>();
+        if (titleChanged)
+        {
+            changes.Add(new AdoFieldUpdate("System.Title", title));
+        }
+
+        if (notesChanged)
+        {
+            changes.Add(new AdoFieldUpdate("System.Description", AdoMapper.ToAdoHtml(notes)));
+        }
+
+        if (priorityChanged)
+        {
+            changes.Add(new AdoFieldUpdate("Microsoft.VSTS.Common.Priority", desiredPriority));
+        }
+
+        if (assignedChanged)
+        {
+            changes.Add(assignedTo is null
+                ? new AdoFieldUpdate("System.AssignedTo", null, Remove: true)
+                : new AdoFieldUpdate("System.AssignedTo", assignedTo));
+        }
+
+        if (iterationChanged)
+        {
+            changes.Add(iterationPath is null
+                ? new AdoFieldUpdate("System.IterationPath", null, Remove: true)
+                : new AdoFieldUpdate("System.IterationPath", iterationPath));
+        }
+
+        if (tagsChanged)
+        {
+            changes.Add(tags is null
+                ? new AdoFieldUpdate("System.Tags", null, Remove: true)
+                : new AdoFieldUpdate("System.Tags", tags));
+        }
+
+        if (changes.Count == 0)
+        {
+            return new AdoWorkItemStateResultDto
+            {
+                Ok = true,
+                Message = "没有需要保存的修改。",
+                WorkItem = current,
+            };
+        }
+
+        using var cts = TimeoutToken(ct);
+        try
+        {
+            var (url, pat) = RequireConnection();
+            var latest = await _client.FetchWorkItemAsync(url, pat, ParseId(row.ExternalId), cts.Token);
+            if (latest is null)
+            {
+                var missing = "云端找不到这条工作项，可能已被删除。";
+                _store.SetAdoProjectConnection(row.AdoProjectId, true, missing, NowUtc());
+                NotifyChanged();
+                return WorkItemFailure(missing);
+            }
+
+            var result = await _client.UpdateWorkItemFieldsAsync(
+                url, pat, ParseId(row.ExternalId), changes, latest.Rev, cts.Token);
+            if (!result.Ok)
+            {
+                _store.SetAdoProjectConnection(row.AdoProjectId, true, null, NowUtc());
+                NotifyChanged();
+                return WorkItemFailure(result.Message);
+            }
+
+            var rev = ResolveRev(result.ExternalRev, latest.Rev);
+            var written = CopyWorkItem(
+                latest,
+                rev,
+                titleChanged ? title : latest.Title,
+                notesChanged ? notes : latest.Notes,
+                latest.Reason,
+                assignedChanged ? assignedTo : latest.AssignedTo,
+                iterationChanged ? iterationPath : latest.IterationPath,
+                priorityChanged ? desiredPriority : latest.AdoPriority,
+                tagsChanged ? tags : latest.Tags,
+                latest.State);
+            _store.ApplyAdoWorkItem(row.AdoProjectId, written, NowUtc());
+            _store.SetAdoProjectConnection(row.AdoProjectId, true, null, NowUtc());
+            NotifyChanged();
+            var saved = _store.GetAdoWorkItem(row.Id) ?? row;
+            return new AdoWorkItemStateResultDto
+            {
+                Ok = true,
+                Message = result.Message,
+                WorkItem = WithId(written, saved),
+            };
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return MarkDisconnectedFailure(row, "连接 Azure DevOps 超时");
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or PlannerException)
+        {
+            return MarkDisconnectedFailure(row, ex is PlannerException ? ex.Message : $"连不上 Azure DevOps：{ex.Message}");
+        }
+    }
+
+    /// <summary>上传附件到云端工作项：POST 附件二进制 → PATCH AttachedFile 关系；成功后缓存推进 rev。</summary>
+    public async Task<AdoWorkItemStateResultDto> UploadAttachmentAsync(
+        string id,
+        string fileName,
+        byte[] content,
+        CancellationToken ct = default)
+    {
+        var row = _store.GetAdoWorkItem(id);
+        if (row is null)
+        {
+            return WorkItemFailure("工作项不存在或已删除。");
+        }
+
+        var cleanName = Path.GetFileName((fileName ?? string.Empty).Trim());
+        if (cleanName.Length == 0)
+        {
+            return WorkItemFailure("附件文件名不能为空。");
+        }
+
+        if (content.Length == 0)
+        {
+            return WorkItemFailure("不能上传空文件。");
+        }
+
+        if (content.Length > PlannerConstants.MaxAttachmentBytes)
+        {
+            var maxMb = (int)(PlannerConstants.MaxAttachmentBytes / (1024 * 1024));
+            return WorkItemFailure($"单个附件不能超过 {maxMb} MB。");
+        }
+
+        using var cts = TimeoutToken(ct, minSeconds: 60);
+        try
+        {
+            var (url, pat) = RequireConnection();
+            var latest = await _client.FetchWorkItemAsync(url, pat, ParseId(row.ExternalId), cts.Token);
+            if (latest is null)
+            {
+                var missing = "云端找不到这条工作项，可能已被删除。";
+                _store.SetAdoProjectConnection(row.AdoProjectId, true, missing, NowUtc());
+                NotifyChanged();
+                return WorkItemFailure(missing);
+            }
+
+            var result = await _client.UploadAttachmentAsync(
+                url, pat, ParseId(row.ExternalId), cleanName, content, latest.Rev, cts.Token);
+            if (!result.Ok)
+            {
+                _store.SetAdoProjectConnection(row.AdoProjectId, true, null, NowUtc());
+                NotifyChanged();
+                return WorkItemFailure(result.Message);
+            }
+
+            var rev = ResolveRev(result.ExternalRev, latest.Rev);
+            var written = CopyWorkItem(latest, rev, latest.Title, latest.Notes, latest.Reason,
+                latest.AssignedTo, latest.IterationPath, latest.AdoPriority, latest.Tags, latest.State);
+            _store.ApplyAdoWorkItem(row.AdoProjectId, written, NowUtc());
+            _store.SetAdoProjectConnection(row.AdoProjectId, true, null, NowUtc());
+
+            // 写成功后重新 GET 一次带 relations 的详情；失败不影响上传成功，只返回已知字段。
+            AdoWorkItemDto resultItem = written;
+            try
+            {
+                var refreshed = await _client.FetchWorkItemAsync(url, pat, ParseId(row.ExternalId), cts.Token);
+                if (refreshed is not null)
+                {
+                    _store.ApplyAdoWorkItem(row.AdoProjectId, refreshed, NowUtc());
+                    resultItem = refreshed;
+                }
+            }
+            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or OperationCanceledException or PlannerException)
+            {
+                // 上传已成功；附件列表可在用户点刷新时再更新。
+            }
+
+            NotifyChanged();
+            var saved = _store.GetAdoWorkItem(row.Id) ?? row;
+            return new AdoWorkItemStateResultDto
+            {
+                Ok = true,
+                Message = result.Message,
+                WorkItem = WithId(resultItem, saved),
+            };
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return MarkDisconnectedFailure(row, "连接 Azure DevOps 超时");
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or PlannerException)
+        {
+            return MarkDisconnectedFailure(row, ex is PlannerException ? ex.Message : $"连不上 Azure DevOps：{ex.Message}");
+        }
+    }
+
+    private AdoWorkItemStateResultDto MarkDisconnectedFailure(AdoWorkItemRow row, string reason)
+    {
+        var message = DisconnectMessage(reason);
+        _store.SetAdoProjectConnection(row.AdoProjectId, false, message, NowUtc());
+        NotifyChanged();
+        return WorkItemFailure(message);
     }
 
     public IReadOnlyList<AdoSyncNoticeDto> CollectNotices()
@@ -482,7 +790,9 @@ public sealed class AdoService
             .Select(row => new AdoSyncNoticeDto
             {
                 Id = row.Id,
-                Title = row.Direction == "push" ? "ADO 状态回写失败" : "ADO 自动获取失败",
+                Title = row.Direction == "update"
+                    ? "ADO 云端有更新"
+                    : row.Direction == "push" ? "ADO 状态回写失败" : "ADO 自动获取失败",
                 Message = row.Message ?? "未知错误",
                 WorkItemId = row.AdoWorkItemId,
                 ProjectId = row.AdoProjectId,
@@ -550,104 +860,23 @@ public sealed class AdoService
         return updated;
     }
 
-    private async Task PushOneAsync(AdoWorkItemRow row, CancellationToken ct)
-    {
-        var project = _store.GetAdoProject(row.AdoProjectId);
-        var state = row.PendingState;
-        if (project is null || string.IsNullOrWhiteSpace(state))
+    private static string DisconnectMessage(string reason)
+        => reason.StartsWith("断开连接", StringComparison.Ordinal) ? reason : $"断开连接：{reason}";
+
+    private static int ResolveRev(int? returned, int current) =>
+        returned is > 0 ? returned.Value : current + 1;
+
+    private void AddUpdateEvent(string projectId, string displayName, int created, int updated)
+        => _store.AddAdoSyncEvent(new AdoSyncEventRow
         {
-            _store.MarkAdoStateAttempt(row.Id, row.SyncAttempts + 1, null, "ADO 项目已删除", true, NowUtc());
-            return;
-        }
-
-        var attempts = row.SyncAttempts + 1;
-        try
-        {
-            var (url, pat) = RequireConnection();
-            using var cts = TimeoutToken(ct);
-            var latest = await _client.FetchWorkItemAsync(url, pat, ParseId(row.ExternalId), cts.Token);
-            if (latest is null)
-            {
-                PermanentFailure(row, project.Id, attempts, "云端找不到这条工作项");
-                return;
-            }
-
-            var allowed = _store.QueryAdoStates(row.AdoProjectId, row.Type);
-            if (allowed.Count > 0 && !allowed.Any(x => string.Equals(x.Name, state, StringComparison.OrdinalIgnoreCase)))
-            {
-                PermanentFailure(row, project.Id, attempts, $"状态「{state}」已不在云端允许列表里");
-                return;
-            }
-
-            var result = await _client.UpdateWorkItemStateAsync(
-                url, pat, ParseId(row.ExternalId), state, latest.Rev, cts.Token);
-            if (result.Ok)
-            {
-                _store.CompleteAdoStatePush(row.Id, state, result.ExternalRev ?? latest.Rev, NowUtc());
-                return;
-            }
-
-            if (attempts >= 3)
-            {
-                PermanentFailure(row, project.Id, attempts, result.Message);
-                return;
-            }
-
-            RetryLater(row, attempts, result.Message);
-        }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-        {
-            if (attempts >= 3)
-            {
-                PermanentFailure(row, project.Id, attempts, "连接 Azure DevOps 超时");
-            }
-            else
-            {
-                RetryLater(row, attempts, "连接 Azure DevOps 超时");
-            }
-        }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or PlannerException)
-        {
-            if (attempts >= 3)
-            {
-                PermanentFailure(row, project.Id, attempts, ex.Message);
-            }
-            else
-            {
-                RetryLater(row, attempts, ex.Message);
-            }
-        }
-    }
-
-    private void RetryLater(AdoWorkItemRow row, int attempts, string error)
-    {
-        var minutes = attempts switch { 1 => 1, 2 => 5, _ => 15 };
-        _store.MarkAdoStateAttempt(
-            row.Id,
-            attempts,
-            NowUtc().AddMinutes(minutes),
-            error,
-            permanent: false,
-            NowUtc());
-    }
-
-    private void PermanentFailure(AdoWorkItemRow row, string projectId, int attempts, string error)
-    {
-        _store.MarkAdoStateAttempt(row.Id, attempts, null, error, permanent: true, NowUtc());
-        AddFailureEvent(projectId, row.Id, "push", error);
-    }
-
-    private AdoWorkItemStateResultDto QueueState(AdoWorkItemRow row, string state, string error)
-    {
-        _store.QueueAdoState(row.Id, state, error, NowUtc());
-        return new AdoWorkItemStateResultDto
-        {
-            Ok = false,
-            Queued = true,
-            Message = $"{error}；已加入后台队列，联网后自动重试。",
-            WorkItem = WithPending(MapWorkItem(row), state, error),
-        };
-    }
+            Id = "adse_" + Guid.NewGuid().ToString("N"),
+            AdoProjectId = projectId,
+            Direction = "update",
+            Ok = true,
+            Message = $"「{displayName}」新增 {created} 条、变更 {updated} 条工作项",
+            Notified = false,
+            CreatedAt = NowUtc(),
+        });
 
     private void AddFailureEvent(string? projectId, string? workItemId, string direction, string message)
         => _store.AddAdoSyncEvent(new AdoSyncEventRow
@@ -682,9 +911,9 @@ public sealed class AdoService
         return (connection.CollectionUrl, pat);
     }
 
-    private CancellationTokenSource TimeoutToken(CancellationToken ct)
+    private CancellationTokenSource TimeoutToken(CancellationToken ct, int minSeconds = 0)
     {
-        var seconds = GetAutoFetchSettings().TimeoutSeconds;
+        var seconds = Math.Max(GetAutoFetchSettings().TimeoutSeconds, minSeconds);
         var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(TimeSpan.FromSeconds(seconds));
         return cts;
@@ -701,42 +930,55 @@ public sealed class AdoService
         AutoFetch = row.AutoFetch,
         LastSyncAt = ToOffset(row.LastSyncAt),
         LastSyncOk = row.LastSyncOk,
+        IsConnected = row.LastSyncOk,
         LastSyncMessage = row.LastSyncMessage,
         WorkItemCount = _store.CountAdoWorkItems(row.Id),
+        IterationCount = _store.CountAdoIterations(row.Id),
         StateCount = _store.CountAdoStates(row.Id),
         CreatedAt = ToOffset(row.CreatedAt) ?? DateTimeOffset.UtcNow,
     };
 
-    private static AdoWorkItemDto WithState(AdoWorkItemDto item, string state, int rev) => new()
+    private static AdoWorkItemDto CopyWorkItem(
+        AdoWorkItemDto item,
+        int rev,
+        string title,
+        string? notes,
+        string? reason,
+        string? assignedTo,
+        string? iterationPath,
+        int? priority,
+        string? tags,
+        string state) => new()
     {
         Id = item.Id,
         ExternalId = item.ExternalId,
         Rev = rev,
-        Title = item.Title,
-        Notes = item.Notes,
+        Title = title,
+        Notes = notes,
         Type = item.Type,
         State = state,
-        Reason = item.Reason,
+        Reason = reason,
         ProjectName = item.ProjectName,
-        AdoPriority = item.AdoPriority,
-        IterationPath = item.IterationPath,
-        AssignedTo = item.AssignedTo,
-        Tags = item.Tags,
+        AdoPriority = priority,
+        IterationPath = iterationPath,
+        AssignedTo = assignedTo,
+        Tags = tags,
         ParentExternalId = item.ParentExternalId,
         ChangedAt = item.ChangedAt,
         Url = item.Url,
-        LastFetchedAt = DateTimeOffset.UtcNow,
+        Attachments = item.Attachments,
+        LastFetchedAt = item.LastFetchedAt,
     };
 
-    private static AdoWorkItemDto WithPending(AdoWorkItemDto item, string state, string error) => new()
+    private static AdoWorkItemDto WithId(AdoWorkItemDto item, AdoWorkItemRow row) => new()
     {
-        Id = item.Id,
+        Id = row.Id,
         ExternalId = item.ExternalId,
         Rev = item.Rev,
         Title = item.Title,
         Notes = item.Notes,
         Type = item.Type,
-        State = state,
+        State = item.State,
         Reason = item.Reason,
         ProjectName = item.ProjectName,
         AdoPriority = item.AdoPriority,
@@ -746,11 +988,8 @@ public sealed class AdoService
         ParentExternalId = item.ParentExternalId,
         ChangedAt = item.ChangedAt,
         Url = item.Url,
-        SyncState = "pending",
-        PendingState = state,
-        SyncError = error,
-        SyncAttempts = item.SyncAttempts,
-        LastFetchedAt = item.LastFetchedAt,
+        Attachments = item.Attachments,
+        LastFetchedAt = ToOffset(row.LastFetchedAt) ?? item.LastFetchedAt,
     };
 
     private static AdoWorkItemDto MapWorkItem(AdoWorkItemRow row) => new()
@@ -770,10 +1009,6 @@ public sealed class AdoService
         ParentExternalId = row.ParentExternalId,
         ChangedAt = ToOffset(row.ChangedAt),
         Url = row.Url ?? string.Empty,
-        SyncState = row.SyncState,
-        PendingState = row.PendingState,
-        SyncError = row.SyncError,
-        SyncAttempts = row.SyncAttempts,
         LastFetchedAt = ToOffset(row.LastFetchedAt),
     };
 
@@ -807,6 +1042,9 @@ public sealed class AdoService
         => value is null ? null : new DateTimeOffset(DateTime.SpecifyKind(value.Value, DateTimeKind.Utc));
 
     private static string? NullIfEmpty(string? value)
+        => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    private static string? NormalizeOptional(string? value)
         => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
     private static string SerializePaths(IReadOnlyList<string> paths)

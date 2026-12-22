@@ -79,7 +79,7 @@
                     <section class="settings-section">
                         <header class="settings-section-head">
                             <h3>Azure DevOps</h3>
-                            <p>ADO 与本地完全分开：ADO 项目和工作项在独立页面，状态直接用云端工作项类型的状态。这里只配「连得上」——集合地址与 PAT；添加哪个云端项目、拉哪些人/迭代，到「ADO」页里设置。</p>
+                            <p>ADO 与本地完全分开：ADO 的项目、迭代、任务与 Bug 在独立页面查看，状态以 Azure DevOps 为准；详情里可改状态、说明并上传附件，写入直接落云端。这里只配「连得上」——集合地址、PAT 与刷新节奏；添加哪个云端项目、拉哪些人/迭代，到「ADO」页里设置。</p>
                         </header>
 
                         @if (_adoError is not null)
@@ -90,7 +90,7 @@
                         <div class="settings-master @(_adoEnabled ? "" : "is-off")">
                             <div>
                                 <strong>启用 Azure DevOps 接入</strong>
-                                <small>@(_adoEnabled ? "ADO 页可以添加项目并手动刷新。" : "已关闭，导航里的 ADO 入口不再显示。")</small>
+                                <small>@(_adoEnabled ? "ADO 云端页可以添加项目、查看并写回云端（状态、说明、附件）。" : "已关闭，导航里的 ADO 云端入口不再显示。")</small>
                             </div>
                             <label class="toggle">
                                 <input type="checkbox" checked="@_adoEnabled" @onchange="e => _adoEnabled = e.Value is true" />
@@ -111,19 +111,26 @@
                                    @bind="_adoPat" />
                         </label>
 
-                        <div class="settings-master @(_autoEnabled ? "" : "is-off")">
+                        <div class="settings-master">
                             <div>
-                                <strong>自动获取云端更新</strong>
-                                <small>全局开关；具体项目还要在「ADO」页里打开。打开工作项详情仍会强制刷新一次。</small>
+                                <strong>持续保持与云端一致</strong>
+                                <small>ADO 项目始终自动刷新，连不上时会标记为「断开连接」；打开工作项详情仍会强制刷新一次。</small>
+                            </div>
+                        </div>
+
+                        <div class="settings-master @(_notifyUpdates ? "" : "is-off")">
+                            <div>
+                                <strong>云端有更新时弹出提醒</strong>
+                                <small>后台刷新发现 ADO 任务 / Bug 有新增或变更时，在桌面右下角弹提醒卡。</small>
                             </div>
                             <label class="toggle">
-                                <input type="checkbox" checked="@_autoEnabled" @onchange="e => _autoEnabled = e.Value is true" />
+                                <input type="checkbox" checked="@_notifyUpdates" @onchange="e => _notifyUpdates = e.Value is true" />
                                 <span class="toggle-track"></span>
                             </label>
                         </div>
 
                         <div class="field">
-                            <span>自动获取间隔</span>
+                            <span>自动刷新间隔</span>
                             <SelectBox TValue="int"
                                        Value="_autoInterval"
                                        ValueChanged="value => _autoInterval = value"
@@ -154,7 +161,7 @@
                         }
 
                         <p class="settings-footnote">
-                            到「ADO」页添加云端项目、选指派人/迭代范围；之后可手动刷新，或按上面的间隔自动获取。
+                            到「ADO」页添加云端项目、选指派人/迭代范围；之后会按上面的间隔持续刷新，状态与云端保持一致。
                         </p>
                     </section>
                 }
@@ -290,9 +297,9 @@
     private string _adoCollection = string.Empty;
     private string _adoPat = string.Empty;
     private bool _adoEnabled = true;
-    private bool _autoEnabled;
-    private int _autoInterval = 15;
+    private int _autoInterval = 5;
     private int _autoTimeout = 8;
+    private bool _notifyUpdates = true;
     private bool _adoBusy;
     private string? _adoError;
     private string? _adoNotice;
@@ -300,6 +307,7 @@
 
     private static readonly IReadOnlyList<SelectOption<int>> IntervalOptions =
     [
+        new(1, "1 分钟"),
         new(5, "5 分钟"),
         new(15, "15 分钟"),
         new(30, "30 分钟"),
@@ -461,9 +469,9 @@
         _adoNotice = null;
         _adoTest = null;
         var auto = Ado.GetAutoFetchSettings();
-        _autoEnabled = auto.Enabled;
         _autoInterval = auto.IntervalMinutes;
         _autoTimeout = auto.TimeoutSeconds;
+        _notifyUpdates = auto.NotifyUpdates;
     }
 
     private AdoConnectionInput AdoInput() => new()
@@ -483,9 +491,10 @@
             _adoPat = string.Empty;
             Ado.SaveAutoFetchSettings(new AdoAutoFetchSettingsDto
             {
-                Enabled = _autoEnabled,
+                Enabled = true,
                 IntervalMinutes = _autoInterval,
                 TimeoutSeconds = _autoTimeout,
+                NotifyUpdates = _notifyUpdates,
             });
             _adoNotice = "已保存连接设置。";
             Ui.Refresh();

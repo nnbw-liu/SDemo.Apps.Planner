@@ -3,8 +3,9 @@ using SDemo.App.Planner.Contracts;
 namespace SDemo.App.Planner.Core;
 
 /// <summary>
-/// ADO 后台循环：每 30 秒处理一次离线状态队列，并按项目间隔做自动获取。
-/// 所有网络调用都串行，避免 UI 操作与自动获取同时压 ADO Server。
+/// ADO 后台循环：每 30 秒检查一次，按间隔自动获取所有已添加的云端项目，
+/// 让迭代 / 任务 / Bug 与云端保持一致；启动后第一轮立即刷新全部项目。
+/// 所有网络调用都串行，避免 UI 操作与自动刷新同时压 ADO Server。
 /// </summary>
 public sealed class AdoAutoSyncLoop : IDisposable
 {
@@ -25,7 +26,7 @@ public sealed class AdoAutoSyncLoop : IDisposable
         _task ??= Task.Run(() => RunAsync(_cts.Token));
     }
 
-    public async Task TickAsync(CancellationToken ct = default)
+    public async Task TickAsync(CancellationToken ct = default, bool force = false)
     {
         if (!await _gate.WaitAsync(0, ct))
         {
@@ -34,35 +35,24 @@ public sealed class AdoAutoSyncLoop : IDisposable
 
         try
         {
-            var pushed = await _ado.PushDueStatesAsync(ct);
-            if (pushed > 0)
-            {
-                _log?.Invoke($"ADO 后台状态回写处理 {pushed} 条");
-            }
-
             var settings = _ado.GetAutoFetchSettings();
-            if (!settings.Enabled)
-            {
-                return;
-            }
-
             var threshold = DateTimeOffset.UtcNow.AddMinutes(-settings.IntervalMinutes);
-            foreach (var project in _ado.ListProjects().Where(x => x.AutoFetch))
+            foreach (var project in _ado.ListProjects())
             {
                 if (ct.IsCancellationRequested)
                 {
                     break;
                 }
 
-                if (project.LastSyncAt is not null && project.LastSyncAt > threshold)
+                if (!force && project.LastSyncAt is not null && project.LastSyncAt > threshold)
                 {
                     continue;
                 }
 
                 var result = await _ado.SyncProjectAsync(project.Id, ct, notifyFailure: false);
                 _log?.Invoke(result.Ok
-                    ? $"ADO 自动获取「{project.DisplayName}」：{result.Message}"
-                    : $"ADO 自动获取「{project.DisplayName}」失败：{result.Message}");
+                    ? $"ADO 自动刷新「{project.DisplayName}」：{result.Message}"
+                    : $"ADO 自动刷新「{project.DisplayName}」失败：{result.Message}");
             }
         }
         finally
@@ -73,10 +63,10 @@ public sealed class AdoAutoSyncLoop : IDisposable
 
     private async Task RunAsync(CancellationToken ct)
     {
-        // 启动后先跑一次：离线队列可能在上次退出前没推完。
+        // 启动后先强刷一轮：上次退出期间云端可能已经有变化。
         try
         {
-            await TickAsync(ct);
+            await TickAsync(ct, force: true);
         }
         catch (OperationCanceledException)
         {
